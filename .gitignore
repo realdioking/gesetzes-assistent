@@ -3,7 +3,7 @@ gesetze/
 laws.json
 update_quelle.txt
 update_quelle_eigene.txt
-Gesetzes-Assistent-Setup.bat
+Gesetzes-Assistent-Setup*.bat
 *.zip
 .venv/
 __pycache__/

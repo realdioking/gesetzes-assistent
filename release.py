@@ -38,7 +38,8 @@ def main():
     git("add", "-A")
     # Sicherheitsnetz: interne Texte dürfen nie im Commit landen
     staged = git("diff", "--cached", "--name-only").splitlines()
-    bad = [f for f in staged if f.startswith("gesetze/") or f in ("laws.json",) or "dienstanweisung" in f.lower()]
+    bad = [f for f in staged if f.startswith("gesetze/") or f in ("laws.json",) or "dienstanweisung" in f.lower()
+           or "setup (" in f.lower() or f.lower().startswith("gesetzes-assistent-setup")]
     if bad:
         git("reset", "-q")
         sys.exit(f"ABBRUCH: interne Dateien wären hochgeladen worden: {bad}")
