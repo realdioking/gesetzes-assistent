@@ -113,6 +113,11 @@ Eigene Dokumente (Dienstanweisung, Fuhrparkregelung …) als `.txt` in den Ordne
    Das dauert beim ersten Mal 10–20 Minuten. Installiert wird nach `%LOCALAPPDATA%\GesetzesAssistent\app`,
    Admin-Rechte braucht man nicht.
 
+**Deinstallieren / Reparieren:** Die Setup-Datei einfach nochmal starten. Ist das Programm schon installiert, fragt sie:
+**D** = alles löschen (Programm, Einstellungen, Gedächtnis, Spracherkennungs-Modelle, Verknüpfung; die KI auf Nachfrage),
+**R** = reparieren bzw. auf den neuesten Stand bringen (Einstellungen und Gedächtnis bleiben). Nach dem Löschen
+installiert ein erneuter Start der Setup-Datei alles wieder.
+
 **Updates:** Bei jedem Start schaut das Programm, ob es eine neue Version gibt, und installiert sie von selbst.
 Die Gesetze werden alle 3 Tage neu von gov.gvmp.de geladen. Ohne Internet startet einfach die vorhandene Version.
 

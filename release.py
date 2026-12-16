@@ -23,6 +23,8 @@ def git(*args, check=True) -> str:
 
 
 def main():
+    if not (HERE / ".git").exists():
+        sys.exit("Veröffentlichen geht nur beim Ersteller des Programms. Updates bekommst du automatisch beim Start.")
     msg = " ".join(sys.argv[1:]).strip() or "Update"
     today = datetime.date.today().strftime("%Y.%m.%d")
     try:

@@ -31,6 +31,11 @@ set "REPO=__REPO__"
 set "ZIEL=%LOCALAPPDATA%\GesetzesAssistent\app"
 if defined GA_ZIEL set "ZIEL=%GA_ZIEL%"
 set "SELF=%~f0"
+rem Alles, was zum Programm gehoert (bei normaler Installation der ganze Ordner GesetzesAssistent)
+set "BASIS=%LOCALAPPDATA%\GesetzesAssistent"
+if defined GA_ZIEL set "BASIS=%GA_ZIEL%"
+
+if exist "%ZIEL%\start.bat" goto :installiert
 
 echo ================================================================
 echo   Gesetzes-Assistent - Installation
@@ -40,6 +45,7 @@ echo ================================================================
 echo.
 
 rem --- 1. Programm herunterladen (immer die neueste Version) ---
+:installieren
 echo [1/4] Lade Programm herunter...
 powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "$ErrorActionPreference='Stop'; [Net.ServicePointManager]::SecurityProtocol='Tls12';" ^
@@ -93,17 +99,92 @@ if errorlevel 2 exit /b 0
 start "" "%ZIEL%\start.bat"
 exit /b 0
 
+rem =================================================================== schon installiert
+:installiert
+echo Der Gesetzes-Assistent ist auf diesem PC schon installiert.
+echo.
+echo   [D]  Deinstallieren - alles loeschen, was dazugehoert
+echo   [R]  Reparieren / auf neuesten Stand bringen (Einstellungen und Gedaechtnis bleiben)
+echo   [A]  Abbrechen
+echo.
+choice /c dra /n /m "Auswahl (D/R/A): "
+if errorlevel 3 exit /b 0
+if errorlevel 2 goto :installieren
+
+echo.
+echo Das loescht:
+echo   - das Programm mit allen Bibliotheken   (%BASIS%)
+echo   - Einstellungen und das Gedaechtnis      (%APPDATA%\GesetzesAssistent)
+echo   - die Spracherkennungs-Modelle und die Desktop-Verknuepfung
+choice /c jn /n /m "Wirklich alles loeschen? (J/N): "
+if errorlevel 2 exit /b 0
+set "KI=n"
+echo.
+echo Die lokale KI (Ollama + Modell, ca. 3 GB) kann auch fuer andere Programme genutzt werden.
+choice /c jn /n /m "Auch die KI loeschen? (J/N): "
+if not errorlevel 2 set "KI=j"
+
+echo.
+echo Beende den laufenden Assistenten...
+powershell -NoProfile -ExecutionPolicy Bypass -Command ^
+  "Get-CimInstance Win32_Process | Where-Object { ($_.Name -match '^(python|pythonw|cmd)\.exe$') -and $_.ProcessId -ne $PID -and" ^
+  "(($_.ExecutablePath -like ($env:BASIS+'*')) -or ($_.Name -eq 'cmd.exe' -and $_.CommandLine -like ('*'+$env:ZIEL+'\start.bat*'))) } |" ^
+  "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; Start-Sleep 2"
+
+echo Loesche Programm, Einstellungen und Gedaechtnis...
+rmdir /s /q "%BASIS%" 2>nul
+if exist "%BASIS%" (
+  rem Windows gibt Dateien beendeter Programme manchmal erst kurz danach frei
+  powershell -NoProfile -Command "Start-Sleep 4"
+  rmdir /s /q "%BASIS%" 2>nul
+)
+rmdir /s /q "%APPDATA%\GesetzesAssistent" 2>nul
+powershell -NoProfile -ExecutionPolicy Bypass -Command ^
+  "Remove-Item -Force -ErrorAction SilentlyContinue ([Environment]::GetFolderPath('Desktop')+'\Gesetzes-Assistent.lnk');" ^
+  "Get-ChildItem -Directory -ErrorAction SilentlyContinue (Join-Path $env:USERPROFILE '.cache\huggingface\hub') -Filter 'models--*faster-whisper*' |" ^
+  "Remove-Item -Recurse -Force -ErrorAction SilentlyContinue"
+
+if /i "%KI%"=="j" (
+  echo Loesche die KI...
+  if exist "%LOCALAPPDATA%\Programs\Ollama\ollama.exe" "%LOCALAPPDATA%\Programs\Ollama\ollama.exe" rm gemma3:4b >nul 2>nul
+  taskkill /f /im "ollama app.exe" >nul 2>nul
+  taskkill /f /im ollama.exe >nul 2>nul
+  winget uninstall -e --id Ollama.Ollama --silent --accept-source-agreements >nul 2>nul
+)
+
+echo.
+if exist "%BASIS%" (
+  echo [!] Ein paar Dateien waren noch in Benutzung: %BASIS%
+  echo     Bitte alle Fenster des Assistenten schliessen und das Setup nochmal starten.
+) else (
+  echo ================================================================
+  echo   Deinstalliert. Zum Neuinstallieren diese Setup-Datei
+  echo   einfach nochmal starten.
+  echo ================================================================
+)
+echo   ^(Python bleibt installiert, das nutzen auch andere Programme.^)
+pause
+exit /b 0
+
 :::DATEN:::
 """
 
 
+DEFAULT_REPO = "realdioking/gesetzes-assistent"
+
+
 def repo_name() -> str:
+    """Woher die Updates kommen: eigene Einstellung, sonst die der Installation, sonst das Original-Projekt."""
     if "--quelle" in sys.argv:
         return sys.argv[sys.argv.index("--quelle") + 1]
-    try:
-        return (HERE / "update_quelle_eigene.txt").read_text(encoding="utf-8").strip()
-    except Exception:
-        sys.exit("update_quelle_eigene.txt fehlt (z. B. 'name/gesetzes-assistent').")
+    for name in ("update_quelle_eigene.txt", "update_quelle.txt"):
+        try:
+            v = (HERE / name).read_text(encoding="utf-8").strip()
+            if v:
+                return v
+        except Exception:
+            pass
+    return DEFAULT_REPO
 
 
 def main():
@@ -116,6 +197,8 @@ def main():
                 continue
             zf.write(f, f.name)
             names.append(f.name)
+    if with_da and not any("dienstanweisung" in n.lower() for n in names):
+        print("[!] Keine Dienstanweisung auf diesem PC vorhanden - die Setup-Datei wird OHNE gebaut.")
     data = base64.b64encode(buf.getvalue()).decode() if names else ""
     lines = [data[i:i + 76] for i in range(0, len(data), 76)]
     text = TEMPLATE.replace("__REPO__", repo_name()) + "\n".join(lines) + "\n"
