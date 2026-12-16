@@ -1,0 +1,11 @@
+# Nie veroeffentlichen: interne Texte, Gesetzes-Datenbank (enthaelt die interne Texte), lokale Daten
+gesetze/
+laws.json
+update_quelle.txt
+update_quelle_eigene.txt
+Gesetzes-Assistent-Setup.bat
+*.zip
+.venv/
+__pycache__/
+*.tmp
+*.neu

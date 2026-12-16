@@ -1,0 +1,8 @@
+faster-whisper>=1.1.0
+PyAudioWPatch>=0.2.12
+pycaw
+comtypes
+numpy
+requests
+beautifulsoup4
+psutil
