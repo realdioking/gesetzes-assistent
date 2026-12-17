@@ -413,6 +413,18 @@ class LawIndex:
                   "Dienstanweisung", "Strafkatalog", "Sicherheitsfreigabe", "Beschlagnahmung", "Geldstrafe"):
             vocab.setdefault(w.lower(), w)
         self._known, self._vocab = known, vocab
+        live = set()
+        for d in self.docs:
+            live.update(w.lower() for w in re.findall(r"[^\W\d_]+", d["title"] + " " + d["text"]))
+        # entfallene Paragraphen, deren Name sonst nirgends vorkommt ("§ 39 Nebenklage")
+        self._void_names = []
+        for d in self.void:
+            m = re.match(r"(§+|Art\.?)\s*(\d+\w?)\s+([^–(:]+)$", d["title"].strip())
+            if not m or re.search(r"entf", m.group(3), re.I):
+                continue
+            words = [w.lower() for w in re.findall(r"[^\W\d_]{6,}", m.group(3))]
+            if words and not any(w in live for w in words):
+                self._void_names.append((words, d))
         self._vlist = list(vocab)
 
     def _close(self, word: str, cutoff: float):
@@ -505,7 +517,21 @@ class LawIndex:
                 best = (sum(map(len, words)), num, code)
         return (best[1], f"[{best[2]}]") if best else None
 
+    def void_by_name(self, query: str):
+        import difflib
+        qw = [w.lower() for w in re.findall(r"[^\W\d_]+", query)]
+        for words, d in getattr(self, "_void_names", []):
+            if all(difflib.get_close_matches(w, qw, 1, 0.85) for w in words):
+                code = re.search(r"\[(\w+)\]", d["book"])
+                name = d["title"].strip() + (f" {code.group(1)}" if code else "")
+                return {"book": d["book"], "title": name, "text": f"{name} ist entfallen, das gilt nicht mehr.",
+                        "void": True, "_ref": True, "source": d.get("source", "")}
+        return None
+
     def search(self, query: str, k: int = 3) -> list[tuple[float, dict]]:
+        gone = None if PARA_RE.search(query) else self.void_by_name(query)
+        if gone:
+            return [(2.0, gone)] + self._search(query, k)[: k - 1]
         if not wants_includes(query) or PARA_RE.search(query):
             return self._name_boost(query, self._search(query, max(k, 8)))[:k]
         # "Was ist in Mord alles enthalten?": die Frage-Wörter nicht mitsuchen, Strafkatalog-Taten bevorzugen

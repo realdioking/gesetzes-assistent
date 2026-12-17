@@ -125,7 +125,11 @@ def _clean(text: str) -> str:
     text = re.sub(r",\s*(?:gibt|geht)[’']s(?=[.!])|,\s*klar(?=[.!])", "", text)
     text = re.sub(r"^\s*Antwort:\s*", "", text)
     text = re.sub(r"^\s*(?:Okay|Ok|Also|Alles klar|Gut)[.,!:]?\s*\n+", "", text)          # Einleitungsfloskel
-    text = re.sub(r"(?m)^\s*(?:\*\*)?(?:Absatz|Abs\.)\s*\d+\w?\s*[:.-]?(?:\*\*)?\s*[:.-]?\s*", "", text)  # "Absatz 3:" klingt abgelesen
+    # "Absatz 3 sagt, dass …" / "Absatz 3:" klingt abgelesen
+    text = re.sub(r"(?m)^\s*(?:\*\*)?(?:Absatz|Abs\.)\s*\d+\w?\s*(?:(?:sagt|besagt|bedeutet|erklärt|regelt|meint|heißt|"
+                  r"legt fest|bestimmt|beschreibt)\s*,?\s*(?:dass\s+)?)?[:.-]?(?:\*\*)?\s*[:.-]?\s*", "", text)
+    text = re.sub(r"(?m)^(sagt|besagt|bedeutet|erklärt|regelt|meint|legt fest|bestimmt|beschreibt),?\s*(dass\s+)?", "", text)
+    text = re.sub(r"(?m)^([a-zäöü])", lambda m: m.group(1).upper(), text)
     text = re.sub(r"\n{2,}", "\n", text)
     return text.lstrip()
 
@@ -175,6 +179,101 @@ def ask(question: str, hits: list[tuple[float, dict]], on_text, model: str, extr
     if text in ("-", "–", ""):
         return ""
     return text + "\nQuelle: " + source_of(hits)
+
+
+# ---------------------------------------------------------------- ganzer Paragraph: Absatz für Absatz
+PARA_SYSTEM = """Du erklärst einen Paragraphen (Serverregeln vom GTA-RP-Server GVMP) für eine mündliche Prüfung. Der Spieler sagt deine Sätze nach. Es soll locker und in eigenen Worten klingen, aber inhaltlich genau stimmen.
+
+Form:
+0) Ein kurzer Satz, worum es in dem Paragraphen geht.
+Dann für JEDEN Absatz genau eine Zeile mit derselben Nummer: "1) …", "2) …" usw. Keinen Absatz auslassen, keine zusammenlegen, nichts danach.
+
+Inhalt:
+- In jede Zeile nur den Inhalt von genau diesem Absatz.
+- Jede Zahl gehört zu demselben Begriff wie im Text. Beispiel: "Kaution hinterlegt und mindestens 75 HE Haftstrafe" ist NICHT "Kaution von 75 HE".
+- Bedingungen genau übernehmen: "und" bleibt "und", "oder" bleibt "oder", Verbote bleiben Verbote, Ausnahmen bleiben Ausnahmen. Wer etwas darf, muss oder entscheidet, bleibt gleich.
+- Das Wichtige behalten: wer, was, Zahlen, Fristen, Bedingungen, Häufigkeiten ("mindestens zweimal"). Nichts dazuerfinden.
+- Zahlen als Ziffern schreiben, genau wie im Text (7,5 Stunden, 5 Tage, 75 HE).
+- Ämter und Behörden mit ihrem Namen lassen (Oberster Gerichtshof, Gouverneur, Justiz, Staatsanwaltschaft).
+- Paragraphennummern weglassen, nur sagen, worum es geht (z. B. "Fallüberprüfung" statt "§ 26 StPO").
+
+Ton:
+- Einfache Wörter, kurze Sätze, wie gesprochen. "man" statt "du", kein Slang.
+- Zeilen nicht mit "Absatz", "Der Paragraph" oder "Hier" anfangen. Verboten: besagt, regelt, legt fest, bestimmt, gemäß, grundsätzlich, sofern, jedoch, zudem, Exekutivbeamte (sag "Beamte")."""
+
+PARA_EXAMPLE_Q = """Paragraph: § 7 Hausfriedensbruch (AGB)
+1) Das Betreten oder Aufhalten auf einem Privatgrundstück, in einer Privatwohnung oder in privaten Geschäftsräumen ohne Genehmigung des Eigentümers ist verboten, außer, wenn das eigene Leib und Leben in Gefahr ist.
+2) Ausnahmen gelten für Exekutivbeamte, wenn eine Ordnungswidrigkeit oder Straftat vorliegt, um größeren materiellen Schaden abzuwenden, bei dringendem Tatverdacht sowie bei einem richterlichen Durchsuchungsbeschluss.
+3) Notfallhelfer dürfen, um das Leben Dritter zu retten oder um materiellen Schaden abzuwenden, Privatgrundstücke, Privatwohnungen oder private Geschäftsräume ohne Genehmigung des Eigentümers betreten. Um gewährleisten zu können, dass Notfallhelfer zu jeder Zeit Gebäude/Räume betreten können, ist ihnen erlaubt, sich mit einer Feueraxt Zutritt zu verschaffen."""
+
+PARA_EXAMPLE_A = """0) Da geht's um Hausfriedensbruch.
+1) Fremde Grundstücke, Wohnungen oder Geschäftsräume darf man ohne Erlaubnis vom Eigentümer nicht betreten, außer man ist selbst in Lebensgefahr.
+2) Beamte dürfen trotzdem rein, wenn eine Ordnungswidrigkeit oder Straftat vorliegt, um größeren Sachschaden zu verhindern, bei dringendem Tatverdacht oder mit richterlichem Durchsuchungsbeschluss.
+3) Notfallhelfer dürfen ohne Erlaubnis rein, um Leben zu retten oder Sachschaden zu verhindern, und dürfen sich dafür auch mit der Feueraxt Zugang verschaffen."""
+
+_PARA_LINE = re.compile(r"(?m)^\s*(?:\*\*)?\(?(\d{1,2}\w?)\)(?:\*\*)?\s*")
+
+
+def paragraph_parts(d: dict) -> list[tuple[str, str]]:
+    """'Abs. 1: …\nAbs. 2: …' -> [('1', '…'), ('2', '…')] ohne entfallene Absätze."""
+    out = []
+    for line in d["text"].split("\n"):
+        m = re.match(r"\s*(?:.*?\b)?Abs\.\s*(\d+\w?)\s*:\s*(.*)", line)
+        if m and m.group(2).strip() and not re.fullmatch(r"\W*(entf(?:ä|ae)llt|entfallen)\W*", m.group(2).strip(), re.I):
+            out.append((m.group(1), m.group(2).strip()))
+    return out
+
+
+def _para_text(raw: str) -> str:
+    """'0) …\n1) …' -> Zeilen ohne Nummern, für die Anzeige."""
+    raw = re.sub(r"<think>.*?(</think>|$)", "", raw, flags=re.S)
+    lines = []
+    for line in _PARA_LINE.sub("", raw).split("\n"):
+        line = _clean(line).strip()
+        line = re.sub(r"^(?:Das|Es) geht (?:hier )?um\b", "Da geht's um", line)
+        if line:
+            lines.append(line[0].upper() + line[1:])
+    return "\n".join(lines)
+
+
+def ask_paragraph(doc: dict, on_text, model: str, extra: dict | None = None,
+                  temperature: float | None = None) -> str:
+    """Ganzer Paragraph: jeder Absatz genau ein eigener Satz (das kleine Modell vermischt sonst Zahlen/Bedingungen)."""
+    parts = paragraph_parts(doc)
+    book = re.search(r"\[(\w+)\]", doc.get("book", ""))
+    head = f"Paragraph: {doc['title']}" + (f" ({book.group(1)})" if book else "")
+    body = "\n".join(str(n) + ") " + re.sub(r"\s*•\s*", "; ", t).strip("; ") for n, t in parts)
+    payload = {
+        "model": model, "stream": True, "keep_alive": KEEP_ALIVE,
+        "options": {**BASE_OPTIONS, **(extra or {}), **({"temperature": temperature} if temperature else {}),
+                    "num_predict": min(700, 60 + 75 * len(parts))},
+        "messages": [
+            {"role": "system", "content": PARA_SYSTEM},
+            {"role": "user", "content": PARA_EXAMPLE_Q},
+            {"role": "assistant", "content": PARA_EXAMPLE_A},
+            {"role": "user", "content": f"{head}\n{body}" + (" /no_think" if model.startswith("qwen3") else "")},
+        ],
+    }
+    if model.startswith(("qwen3", "deepseek", "gpt-oss")):
+        payload["think"] = False
+    raw = ""
+    with requests.post(f"{OLLAMA_URL}/api/chat", json=payload, stream=True, timeout=(5, 120)) as r:
+        if r.status_code >= 400:
+            raise RuntimeError(r.text[:200])
+        for line in r.iter_lines():
+            if not line:
+                continue
+            data = json.loads(line)
+            if data.get("error"):
+                raise RuntimeError(data["error"])
+            raw += data.get("message", {}).get("content", "")
+            text = _para_text(raw)
+            if text:
+                on_text(text)
+            if data.get("done"):
+                break
+    text = _para_text(raw)
+    return (text + "\nQuelle: " + source_of([(1.0, doc)])) if text else ""
 
 
 def source_of(hits: list[tuple[float, dict]]) -> str:

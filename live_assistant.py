@@ -543,12 +543,16 @@ class AIWorker(threading.Thread):
                 stream = lambda txt: self.ui_q.put(("ai", qid, txt, None))
                 n_parts = hits[0][1].get("n_parts", 0) if hits and hits[0][1].get("whole") else 0
                 max_tok = min(560, 140 + 60 * n_parts) if n_parts > 1 else None   # Platz für alle Absätze
+                if n_parts > 1 and not (hits[0][1].get("table")):
+                    # ganzer Paragraph: Absatz für Absatz, damit nichts vermischt wird
+                    res = ai_answer.ask_paragraph(hits[0][1], on_text=stream, model=self.model, extra=self.extra,
+                                                  temperature=0.7 if retry else None)
+                else:
+                    res = ai_answer.ask(question, ctx, model=self.model, extra=self.extra, key=key,
+                                        examples=examples, rejected=rejected, on_text=stream, max_tokens=max_tok)
                 if n_parts > 1:
-                    question = (f"{question}\n(Das ist ein ganzer Paragraph mit {n_parts} Absätzen. Geh ALLE der Reihe "
-                                f"nach durch, zu jedem ein kurzer Satz.)")
-                res = ai_answer.ask(question, ctx, model=self.model, extra=self.extra, key=key,
-                                    examples=examples, rejected=rejected, on_text=stream, max_tokens=max_tok)
-                if retry and res and any(self.mem.same(ai_answer.split_source(res)[0], r) for r in rejected):
+                    pass
+                elif retry and res and any(self.mem.same(ai_answer.split_source(res)[0], r) for r in rejected):
                     # wieder dasselbe -> mit mehr Abwechslung und mehr Gesetzestext nochmal
                     res = ai_answer.ask(question, ctx if n_parts > 1 else hits[:6], model=self.model,
                                         extra=self.extra, key=None, examples=examples, rejected=rejected,
