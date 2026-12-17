@@ -439,6 +439,8 @@ def exact_answer(query, hits, quick) -> bool:
     """Antworten, die genau aus dem Strafkatalog kommen und keine KI brauchen."""
     if hits and hits[0][1].get("table") and hits[0][1].get("whole"):
         return True                     # ganzes Strafkatalog-Kapitel: Liste der Taten
+    if hits and hits[0][1].get("notfound"):
+        return True                     # genannter Paragraph existiert nicht: keine KI-Fantasie
     return bool(quick and quick[1].get("enthaelt_paare") and wants_includes(query))   # "Was beinhaltet …?"
 
 
@@ -868,6 +870,8 @@ class Overlay:
             src += "   ·   KI-Antwort kommt…"
         elif quick and quick[1].get("table") and quick[1].get("whole"):
             src += "   ·   Strafen genau aus dem Strafkatalog"
+        elif quick and quick[1].get("notfound"):
+            src = "Bitte Paragraph/Gesetz prüfen"
         elif quick and quick[1].get("enthaelt_paare") and wants_includes(query):
             src += "   ·   genau aus dem Strafkatalog"
         elif self.ai_q is None or not self.state["ai_on"]:

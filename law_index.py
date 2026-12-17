@@ -132,6 +132,8 @@ NUM_WORDS["ein"] = NUM_WORDS["eins"]
 LAW_NAMES = [   # Reihenfolge zählt: "§ 8 der AgB im StGB" -> AgB
     (r"agb|a\.?\s?g\.?\s?b\.?|allgemeinen? gesetzlichen? bestimmungen?|allgemeinen? bestimmungen?", "[AgB]"),
     (r"stpo|strafprozess\w*|stpo", "[StPO]"),
+    # BtMG hat kein eigenes Buch: die Taten stehen im Strafkatalog als "§ 1 Abs. 5 BtMG"
+    (r"btmg|b\.?\s?t\.?\s?m\.?\s?g\.?|bt\s?mg|betäubungsmittel\w*|betaeubungsmittel\w*", "StK:BtMG"),
     (r"stgb|stk|strafgesetz\w*|strafkatalog", "[StGB]"),
     (r"stvo|stvu|straßenverkehr\w*|strassenverkehr\w*|verkehrsordnung", "[StVO]"),
     (r"gg|grundgesetz", "[GG]"),
@@ -162,11 +164,13 @@ def paragraph_ref(query: str) -> tuple[str, str | None, str | None] | None:
     if not m:
         return None
     rest = query[m.end(): m.end() + 60].lower() + " " + query[: m.start()].lower()
-    book = None
-    for pat, part in LAW_NAMES:
-        if re.search(rf"\b(?:{pat})\b", rest):
-            book = part
-            break
+    found = [part for pat, part in LAW_NAMES if re.search(rf"\b(?:{pat})\b", rest)]
+    book = found[0] if found else None
+    # "§ 3 Abs. 4 StVO Strafkatalog": die StVO-Zeile im Strafkatalog, nicht das StGB
+    if book == "[StGB]" and not re.search(r"\b(?:stgb|strafgesetz\w*)\b", rest):
+        other = [f for f in found if f in ("[StVO]", "[JFG]", "[GeSt]")]
+        if other:
+            book = "StK:" + other[0].strip("[]")
     absatz = m.group(2)
     if absatz is None:   # "§ 1 StVO Absatz 3" - Absatz nach dem Gesetzesnamen
         m2 = re.search(r"(?:absatz|abs\.?)\s*" + _NUM, query[m.end(): m.end() + 40], re.I)
@@ -241,7 +245,7 @@ def includes_sentence(d: dict) -> str:
     text = ", ".join(shown[:-1]) + (" und " if len(shown) > 1 else "") + shown[-1]
     rest = pairs[MAX_INCLUDES:]
     if rest:
-        text = ", ".join(shown) + f" und noch {len(rest)} weitere" + \
+        text = ", ".join(shown) + (" und noch eine weitere" if len(rest) == 1 else f" und noch {len(rest)} weitere") + \
                (f" ({', '.join(r for _, r in rest)})" if len(rest) <= 5 else "")
     return f"Mit drin {'ist' if len(pairs) == 1 else 'sind'} schon: {text}."
 
@@ -336,7 +340,7 @@ class LawIndex:
             rest = named[MAX_INCLUDES:]
             if rest:
                 refs = [re.sub(r"\s*\(.*\)$", "", x) for x in rest]
-                text += f" und {len(rest)} weitere" + (f" ({', '.join(refs)})" if len(rest) <= 5 else "")
+                text += (" und eine weitere" if len(rest) == 1 else f" und {len(rest)} weitere") + (f" ({', '.join(refs)})" if len(rest) <= 5 else "")
             d["enthaelt"] = text
             d["enthaelt_alle"] = named
 
@@ -405,11 +409,23 @@ class LawIndex:
                 whole["n_parts"] = len(titles)
                 hits = [(2.0, whole)] + [(sc, d) for sc, d in hits if (d["book"], d["title"]) not in titles]
                 hits = hits[:k]
+            elif ref[2]:
+                # Gesetz genannt, Paragraph gibt es dort aber nicht -> ehrlich sagen statt etwas anderes anzuzeigen
+                law = ref[2][4:] if ref[2].startswith("StK:") else ref[2].strip("[]")
+                where = f"§ {ref[0]}" + (f" Abs. {ref[1]}" if ref[1] else "") + f" {law}"
+                miss = {"book": "", "title": f"{where} nicht gefunden",
+                        "text": f"{where} gibt es in den geladenen Gesetzen nicht. Vielleicht falsch verstanden – "
+                                f"unten stehen die Stellen, die am besten zur Frage passen.",
+                        "notfound": True, "_ref": True, "source": ""}
+                hits = [(2.0, miss)] + hits[: k - 1]
         return hits
 
     def paragraph(self, num: str, absatz: str | None, book: str | None, prefer=()) -> dict | None:
         """Fasst alle Absätze eines Paragraphen (bzw. eines Artikels) zu einem Treffer zusammen."""
         pat = re.compile(rf"^(?:§+|art\.?|artikel)\s*0*{re.escape(num)}(?![\d]|[a-z]\b)", re.I)  # § 26 ≠ § 26a
+        stk_code = None
+        if book and book.startswith("StK:"):        # Strafkatalog-Zeilen eines bestimmten Gesetzes (z. B. BtMG)
+            stk_code, book = book[4:], "[StGB]"
         groups: dict[str, list[dict]] = {}
         for d in self.docs:
             if pat.match(d["title"]) and (book is None or book.lower() in d["book"].lower()):
@@ -422,7 +438,9 @@ class LawIndex:
         parts = groups[bk]
         # Strafkatalog enthält Zeilen aus mehreren Gesetzen ("§ 3 Abs. 15 StGB", "§ 3 Abs. 15 StVO"):
         # nach dem genannten Gesetz filtern
-        code = (book or "").strip("[]")
+        code = stk_code or (book or "").strip("[]")
+        if stk_code and not any(re.search(rf"\b{re.escape(code)}\s+–", d["title"]) for d in parts):
+            return None                              # z. B. "§ 9 BtMG" gibt es nicht - nicht still das StGB nehmen
         if code and any(re.search(rf"\b{re.escape(code)}\b", d["title"]) for d in parts):
             parts = [d for d in parts if re.search(rf"\b{re.escape(code)}\b", d["title"])]
         elif any(re.search(r"\b(StGB|StVO|BtMG|LuftVO)\s+–", d["title"]) for d in parts):
@@ -432,7 +450,14 @@ class LawIndex:
         if absatz:
             sel = [d for d in parts if re.search(rf"(?:Abs\.?\s*|–\s*{re.escape(num)}\.|§\s*\d+\s+Abs\.\s*){re.escape(absatz)}\b",
                                                   d["title"])]
-            parts = sel or parts
+            if not sel:
+                # Absatz gibt es im Gesetz nicht: vielleicht die Strafkatalog-Zeile ("§ 3 Abs. 4 StVO")
+                if not stk_code and code in ("StVO", "JFG", "GeSt", "StGB"):
+                    alt = self.paragraph(num, absatz, f"StK:{code}") if code != "StGB" else None
+                    if alt:
+                        return alt
+                return None
+            parts = sel
         if len(parts) == 1:                # genau ein Absatz / eine Strafkatalog-Zeile: Original-Treffer
             return dict(parts[0], _ref=True, _parts={(parts[0]["book"], parts[0]["title"])})
         head = re.split(r"\s+–\s+(?:Abs\.|\d+\.\d+)", parts[0]["title"])[0]
