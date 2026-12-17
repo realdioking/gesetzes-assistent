@@ -441,7 +441,7 @@ def exact_answer(query, hits, quick) -> bool:
         return True                     # ganzes Strafkatalog-Kapitel: Liste der Taten
     if hits and (hits[0][1].get("notfound") or hits[0][1].get("void")):
         return True                     # genannter Paragraph existiert nicht: keine KI-Fantasie
-    return bool(quick and quick[1].get("enthaelt_paare") and wants_includes(query))   # "Was beinhaltet …?"
+    return bool(quick and quick[1].get("links") and wants_includes(query))   # "Was beinhaltet …?"
 
 
 def route_answer(mem, ai_q, ui_q, state, qid, heard, query, hits, quick, dt, wants, n_results=3):
@@ -452,7 +452,7 @@ def route_answer(mem, ai_q, ui_q, state, qid, heard, query, hits, quick, dt, wan
         mem.asked_again(entry)
         ui_q.put(("result", qid, heard, query, hits[:n_results], quick, dt, False))
         ans = entry["answer"]
-        if quick and quick[1].get("enthaelt_paare") and "Mit drin" not in ans:   # ältere gemerkte Antworten
+        if quick and quick[1].get("links") and includes_sentence(quick[1]) not in ans:   # ältere gemerkte Antworten
             ans = ans.rstrip() + " " + includes_sentence(quick[1])
         ui_q.put(("ai", qid, ans + "\nQuelle: " + ai_answer.source_of(hits), 0.0,
                   {"id": entry["id"], "mem": True, "asked": entry.get("asked", 1), "question": query,
@@ -520,7 +520,7 @@ class AIWorker(threading.Thread):
                                         extra=self.extra, key=None, examples=examples, rejected=rejected,
                                         on_text=stream, temperature=0.8, max_tokens=max_tok)
                 question = asked_q
-                if res and quick and quick[1].get("enthaelt_paare"):
+                if res and quick and quick[1].get("links"):
                     ans, src = ai_answer.split_source(res)
                     res = ans.rstrip() + " " + includes_sentence(quick[1]) + (f"\nQuelle: {src}" if src else "")
                 meta = {"question": question, "hits": hits, "quick": quick, "learned": bool(examples or rejected)}
@@ -874,7 +874,7 @@ class Overlay:
             src = f"Gesetzesstelle: {quick[1]['book']} · entfallen"
         elif quick and quick[1].get("notfound"):
             src = "Bitte Paragraph/Gesetz prüfen"
-        elif quick and quick[1].get("enthaelt_paare") and wants_includes(query):
+        elif quick and quick[1].get("links") and wants_includes(query):
             src += "   ·   genau aus dem Strafkatalog"
         elif self.ai_q is None or not self.state["ai_on"]:
             src += "   ·   (KI aus – nur Gesetzesstelle)"
@@ -885,7 +885,8 @@ class Overlay:
         for sc, d in hits:
             head = " · ".join(x for x in (d["book"], d["title"]) if x)
             self.out.insert("end", f"{head}\n", "h")
-            self.out.insert("end", d["text"] + (f"\n→ Enthält bereits: {d['enthaelt']}" if d.get("enthaelt") else "") + "\n\n")
+            self.out.insert("end", d["text"] + (f"\n→ Enthält bereits: {d['enthaelt']}" if d.get("enthaelt") else "")
+                            + (f"\n→ Nicht zusammen mit: {d['nicht_mit']}" if d.get("nicht_mit") else "") + "\n\n")
         self.out.yview_moveto(0)
         self.status.configure(text=f"Erkannt + gesucht in {dt:.2f}s", fg="#8a8")
 
@@ -902,7 +903,8 @@ class Overlay:
         for sc, d in hits:
             head = " · ".join(x for x in (d["book"], d["title"]) if x)
             self.out.insert("end", f"{head}\n", "h")
-            self.out.insert("end", d["text"] + (f"\n→ Enthält bereits: {d['enthaelt']}" if d.get("enthaelt") else "") + "\n\n")
+            self.out.insert("end", d["text"] + (f"\n→ Enthält bereits: {d['enthaelt']}" if d.get("enthaelt") else "")
+                            + (f"\n→ Nicht zusammen mit: {d['nicht_mit']}" if d.get("nicht_mit") else "") + "\n\n")
         self.out.yview_moveto(0)
         self.status.configure(text="🎙 Höre Frage…", fg="#ffd479")
 

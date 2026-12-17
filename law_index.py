@@ -231,27 +231,49 @@ def paragraph_summary(d: dict, per_part: int = 230) -> str:
 
 
 # ---------------------------------------------------------------------------- "Enthält bereits …" auflösen
-CODES = ("StGB", "StVO", "BtMG", "LuftVO")
+CODES = ("StGB", "StVO", "BtMG", "LuftVO", "JFG", "GeSt")
+# Arten von Verweisen in der Info-Spalte des Strafkatalogs
+LINK_INCL = re.compile(r"bereits|beinhaltet|enthält|enthaelt", re.I)        # Tat ist schon mit drin
+LINK_EXCL = re.compile(r"nicht in verbindung|nicht zusammen|nicht kombinier", re.I)   # nicht zusätzlich vergeben
+LINK_ANY = re.compile(r"Info:\s*[^|]*(?:bereits|beinhaltet|enthält|nicht in verbindung|nicht zusammen)[^|]*", re.I)
 MAX_INCLUDES = 3      # so viele enthaltene Taten werden mit Namen genannt, der Rest nur gezählt
 
 
 def wants_includes(query: str) -> bool:
-    return bool(re.search(r"beinhalt|enthält|enthalt|umfasst|inklusive|mit drin|schon drin|bereits drin",
+    return bool(re.search(r"beinhalt|bein haltet|bin haltet|enthält|enthalt|umfasst|inklusive|mit drin|schon drin|bereits drin",
                           query.lower()))
 
 
-def includes_sentence(d: dict) -> str:
-    """'Mit drin sind schon: Körperverletzung (§ 3 Abs. 11 StGB), … und noch 3 weitere.' – ohne KI, immer korrekt."""
-    pairs = d.get("enthaelt_paare") or []
-    if not pairs:
-        return ""
+def _pairs_text(pairs) -> str:
     shown = [f"{n} ({r})" if n else r for n, r in pairs[:MAX_INCLUDES]]
     text = ", ".join(shown[:-1]) + (" und " if len(shown) > 1 else "") + shown[-1]
     rest = pairs[MAX_INCLUDES:]
     if rest:
         text = ", ".join(shown) + (" und noch eine weitere" if len(rest) == 1 else f" und noch {len(rest)} weitere") + \
                (f" ({', '.join(r for _, r in rest)})" if len(rest) <= 5 else "")
-    return f"Mit drin {'ist' if len(pairs) == 1 else 'sind'} schon: {text}."
+    return text
+
+
+def includes_sentence(d: dict) -> str:
+    """'Mit drin sind schon: Körperverletzung (§ 3 Abs. 11 StGB), …' / 'Wird nicht zusammen vergeben mit: …'
+    – ohne KI, immer korrekt."""
+    out = []
+    inc, exc = d.get("enthaelt_paare") or [], d.get("nicht_mit_paare") or []
+    if inc:
+        out.append(f"Mit drin {'ist' if len(inc) == 1 else 'sind'} schon: {_pairs_text(inc)}.")
+    if exc:
+        out.append(f"Wird nicht zusammen vergeben mit: {_pairs_text(exc)}.")
+    return " ".join(out)
+
+
+
+def link_suffix(d: dict) -> str:
+    out = ""
+    if d.get("enthaelt"):
+        out += f" | Enthält bereits: {d['enthaelt']}"
+    if d.get("nicht_mit"):
+        out += f" | Nicht zusammen mit: {d['nicht_mit']}"
+    return out
 
 
 def _nums(text: str) -> list[int]:
@@ -264,9 +286,9 @@ def _nums(text: str) -> list[int]:
 
 def parse_includes(info: str, own_code: str = "StGB") -> list[tuple[str, int, int | None]]:
     """'§ 1 Abs. 25, 26, § 2 - 4 StGB, § 1 BtMG' -> [(StGB,1,25),(StGB,1,26),(StGB,2,None),…,(BtMG,1,None)]"""
-    t = re.sub(r"^.*?bereits\s*", "", info, flags=re.I)
+    t = re.sub(r"^[^§]*", "", info)
     t = t.replace("–", "-").replace("&", ",").replace(";", ",").replace("/", ",")
-    t = re.sub(r"(\d)(StGB|StVO|BtMG|LuftVO)", r"\1 \2", t)
+    t = re.sub(r"(\d)(StGB|StVO|BtMG|LuftVO|JFG|GeSt)", r"\1 \2", t)
     items, pending = [], []
     for clause in re.split(r"(?=§)", t):
         m = re.match(r"§\s*(\d+)(?:\s*-\s*(\d+))?", clause)
@@ -275,7 +297,7 @@ def parse_includes(info: str, own_code: str = "StGB") -> list[tuple[str, int, in
         code = next((c for c in CODES if re.search(rf"\b{c}\b", clause)), None)
         rest = clause[m.end():]
         if re.search(r"Abs", rest):
-            body = re.split(r"\b(?:StGB|StVO|BtMG|LuftVO|StK)\b", rest.split("Abs", 1)[1])[0]
+            body = re.split(r"\b(?:StGB|StVO|BtMG|LuftVO|JFG|GeSt|StK)\b", rest.split("Abs", 1)[1])[0]
             new = [[None, int(m.group(1)), a] for a in _nums(body)]
         else:
             last = int(m.group(2) or m.group(1))
@@ -316,7 +338,7 @@ class LawIndex:
         """Strafkatalog: 'Enthält bereits § 2 Abs. 3 StGB' -> mit dem Namen der Tat ergänzen (Feld 'enthaelt')."""
         rows, chapters = {}, {}
         for d in self.docs:
-            m = re.match(r"§\s*(\d+)\s+Abs\.\s*(\d+)\s+(StGB|StVO|BtMG|LuftVO)\s+–\s+(.+)", d["title"])
+            m = re.match(r"§\s*(\d+)\s+Abs\.\s*(\d+)\s+(StGB|StVO|BtMG|LuftVO|JFG|GeSt)\s+–\s+(.+)", d["title"])
             if m and " | " in d["text"]:
                 p, a, code, name = int(m.group(1)), int(m.group(2)), m.group(3), m.group(4).strip()
                 rows[(code, p, a)] = name
@@ -324,10 +346,13 @@ class LawIndex:
                 if topic:
                     chapters.setdefault((code, p), topic.group(1).strip())
         for d in self.docs:
-            info = re.search(r"Info:\s*([^|]*bereits[^|]*)", d["text"], re.I)
-            if not info:
+            info = re.search(r"Info:\s*([^|]*)", d["text"])
+            if not info or "§" not in info.group(1):
                 continue
-            own = re.search(r"\b(StGB|StVO|BtMG|LuftVO)\b", d["title"])
+            kind = "excl" if LINK_EXCL.search(info.group(1)) else "incl" if LINK_INCL.search(info.group(1)) else None
+            if not kind:
+                continue
+            own = re.search(r"\b(StGB|StVO|BtMG|LuftVO|JFG|GeSt)\b", d["title"])
             items = parse_includes(info.group(1), own.group(1) if own else "StGB")
             named, pairs = [], []
             for code, p, a in items:
@@ -339,16 +364,18 @@ class LawIndex:
                     name = rows.get((code, p, a))
                     named.append(f"§ {p} Abs. {a} {code}" + (f" ({name})" if name else ""))
                     pairs.append((name or "", f"§ {p} Abs. {a} {code}"))
-            d["enthaelt_paare"] = pairs
             if not named:
                 continue
+            d["links"] = True
             text = ", ".join(named[:MAX_INCLUDES])
             rest = named[MAX_INCLUDES:]
             if rest:
                 refs = [re.sub(r"\s*\(.*\)$", "", x) for x in rest]
                 text += (" und eine weitere" if len(rest) == 1 else f" und {len(rest)} weitere") + (f" ({', '.join(refs)})" if len(rest) <= 5 else "")
-            d["enthaelt"] = text
-            d["enthaelt_alle"] = named
+            if kind == "excl":
+                d["nicht_mit_paare"], d["nicht_mit"] = pairs, text
+            else:
+                d["enthaelt_paare"], d["enthaelt"], d["enthaelt_alle"] = pairs, text, named
 
     def synonyms(self, query: str) -> str:
         extra = []
@@ -372,16 +399,34 @@ class LawIndex:
 
     def search(self, query: str, k: int = 3) -> list[tuple[float, dict]]:
         if not wants_includes(query) or PARA_RE.search(query):
-            return self._search(query, k)
+            return self._name_boost(query, self._search(query, max(k, 8)))[:k]
         # "Was ist in Mord alles enthalten?": die Frage-Wörter nicht mitsuchen, Strafkatalog-Taten bevorzugen
-        core = re.sub(r"\b(?:\w*beinhalt\w*|\w*enth(?:ä|a)lt\w*|umfass\w*|inklusive|alles|mit drin|schon drin|"
+        core = re.sub(r"\b(?:\w*beinhalt\w*|bein haltet|bin haltet|\w*enth(?:ä|a)lt\w*|umfass\w*|inklusive|alles|mit drin|schon drin|"
                       r"bereits drin|drin|bereits|schon)\b", " ", query, flags=re.I)
-        hits = self._search(core, max(k, 12))
+        hits = self._name_boost(core, self._search(core, max(k, 12)))
         if hits:
             top = hits[0][0]
-            hits.sort(key=lambda h: -(h[0] * (1.5 if h[1].get("enthaelt_paare") else 1.0)))
+            hits.sort(key=lambda h: -(h[0] * (1.5 if h[1].get("links") else 1.0)))
             hits = [h for h in hits if h[0] >= 0.3 * top] or hits
         return hits[:k]
+
+    @staticmethod
+    def _name_boost(query: str, hits):
+        """Strafkatalog: Tat, deren Name komplett in der Frage vorkommt, nach oben
+        ("Drogenbesitz an der Person" schlägt "Drogenbesitz im Haus")."""
+        q = set(re.findall(r"\w+", query.lower()))
+        def bonus(d):
+            m = re.match(r"§\s*\d+\s+Abs\.\s*\d+\s+\w+\s+–\s+(.+)", d["title"])
+            if not m:
+                return 1.0
+            words = [w for w in re.findall(r"\w+", m.group(1).lower()) if len(w) > 2]
+            return 1.0 + 0.1 * len(words) if words and all(w in q for w in words) else 1.0
+        if hits and not hits[0][1].get("_ref"):
+            hits = sorted(((sc * bonus(d), d) for sc, d in hits), key=lambda h: -h[0])
+            top = hits[0][0]
+            if top > 1.0:                        # Skala beibehalten (0..1)
+                hits = [(sc / top, d) for sc, d in hits]
+        return hits
 
     def _search(self, query: str, k: int = 3) -> list[tuple[float, dict]]:
         syn = self.synonyms(query)
@@ -583,11 +628,11 @@ class LawIndex:
                     fields["Haftstrafe"] += " HE"
                 parts = [f"{k}: {fields[k]}" for k in ("Haftstrafe", "Geldstrafe", "Beschlagnahmung") if k in fields]
                 cands = [f"{grund} → " + " | ".join(parts)] if parts else []
-                if cands and d.get("enthaelt"):
-                    if want_includes:      # "Was beinhaltet …?" -> das Enthaltene zuerst, als ganzer Satz
+                if cands and d.get("links"):
+                    if want_includes:      # "Was beinhaltet …?" -> die Verweise zuerst, als ganzer Satz
                         cands = [f"Bei {grund}: " + includes_sentence(d) + "  → " + " | ".join(parts)]
                     else:
-                        cands = [cands[0] + f" | Enthält bereits: {d['enthaelt']}"]
+                        cands = [cands[0] + link_suffix(d)]
                 table = True
             else:
                 cands = sentences(d["text"])

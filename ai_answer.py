@@ -37,7 +37,7 @@ Ton:
 - Wird nach einem ganzen Paragraphen gefragt: Erst ein kurzer Satz, worum es geht. Dann ALLE Absätze der Reihe nach, zu jedem Absatz ein kurzer lockerer Satz mit dem Wichtigsten (Zahlen, Ränge, Bedingungen). Keinen Absatz auslassen, nur leere ("entfallen"). Keine Absatznummern nennen.
 - Keine Quellenangabe, die setzt das Programm selbst darunter.
 - Steht es nicht in den Auszügen: beginne mit "Nicht eindeutig geregelt:" und sag kurz, was am nächsten dran ist.
-- Was eine Tat "bereits enthält", ergänzt das Programm selbst – erwähne das nicht.
+- Was eine Tat "bereits enthält" oder womit sie "nicht zusammen" vergeben wird, ergänzt das Programm selbst – erwähne das nicht.
 - Ist es gar keine Prüfungsfrage (Smalltalk, Funk, Fahranweisung): antworte nur mit -
 
 Beispiele für den Ton:
@@ -90,8 +90,8 @@ def build_context(hits: list[tuple[float, dict]]) -> str:
     for n, (_, d) in enumerate(hits, 1):
         head = " · ".join(x for x in (d["book"], d["title"]) if x)
         text = re.sub(r"Haftstrafe: (\d+)\b", r"Haftstrafe: \1 Hafteinheiten", d["text"])
-        if d.get("enthaelt"):   # ergänzt das Programm selbst (zuverlässiger als die KI)
-            text = re.sub(r"\s*\|?\s*Info:\s*[^|]*bereits[^|]*", "", text)
+        if d.get("links"):   # Verweise ergänzt das Programm selbst (zuverlässiger als die KI)
+            text = re.sub(r"\s*\|?\s*Info:\s*[^|]*", "", text)
         parts.append(f"[{n}] {head}\n{text}")
     return "\n\n".join(parts)
 
