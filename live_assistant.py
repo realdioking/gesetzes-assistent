@@ -263,11 +263,16 @@ class Segmenter(threading.Thread):
 
 
 # --------------------------------------------------------------------------- Spracherkennung + Suche
-WHISPER_PROMPT = ("Fragen zum FIB-Einstellungstest: Strafkatalog StGB, AGB (Allgemeine gesetzliche Bestimmungen), StPO, StVO, BtMG, Grundgesetz, "
-                  "Dienstanweisung, Paragraph, Absatz, Hafteinheiten, Geldstrafe, FIB, LSPD, IAA, Army, "
-                  "UC-Dienst, Agent in Training, Special Agent in Charge, Direktion, Defcon, "
-                  "Sicherheitsfreigabe, Hausdurchsuchung, Geldwäsche, Stromkasten, Einsatzblaulicht, "
-                  "Ortung, Wanted, Dealertipp, Informantentipp, Haftminderung, Funk.")
+# Beispielfragen + Fachwörter: Whisper schreibt dann "Paragraph 11 StPO" statt "Paragraph A, STPO"
+# (im Test: deutlich weniger Hörfehler bei Gesetzesbegriffen)
+WHISPER_PROMPT = ("Prüfungsfragen zu Gesetzen: Definiere Paragraph 11 StPO. Was regelt Paragraph 7 AGB? "
+                  "Was beinhaltet Paragraph 1 Absatz 5 BtMG? Strafkatalog, StGB, StVO, StPO, AGB, BtMG, JFG, GeSt, "
+                  "Grundgesetz, Dienstanweisung, Absatz, Hafteinheiten, Geldstrafe, FIB, LSPD, Durchsuchungsbeschluss, "
+                  "Globale Durchsuchungsbeschlüsse, Untersuchungshaft, Fallüberprüfung, Haftminderung, Hausfriedensbruch, "
+                  "Beamtenbeleidigung, Kaution, Verjährung, Notwehr, Sperrzonen, Strafverfolgung, Beschlagnahmung, "
+                  "Zivilist, Haftbefehl, geortet, Ortung, Wanted, Defcon, Sicherheitsfreigabe, Hausdurchsuchung, "
+                  "Geldwäsche, Einsatzblaulicht, Agent in Training, UC-Dienst.")
+PROMPT_ECHO = {re.sub(r"\W", "", x).lower() for x in re.split(r"(?<=[.?:])\s+", WHISPER_PROMPT)}
 
 
 def clean_transcript(text: str) -> str:
@@ -320,12 +325,14 @@ PROFILE = {
     "voll":    {"whisper": "large-v3-turbo", "cpu": False, "ai": {}, "ai_default": True},
     "stark":   {"whisper": "small", "cpu": False, "ai": {"num_gpu": 18, "num_thread": 6}, "ai_default": True},
     "mittel":  {"whisper": "base", "cpu": False, "ai": {"num_gpu": 8, "num_thread": 4}, "ai_default": True},
+    # PCs ohne NVIDIA, aber mit kräftigem Prozessor (z. B. AMD-Grafikkarte): genaueres Modell auf 4 Kernen
+    "cpu":     {"whisper": "small", "cpu": True, "threads": 4, "ai": {"num_thread": 4}, "ai_default": False},
     "schwach": {"whisper": "base", "cpu": True, "ai": {"num_gpu": 0, "num_thread": 4}, "ai_default": False},
 }
 
 
 def detect_hardware() -> dict:
-    hw = {"gpu": "", "vram": 0.0, "ram": 0.0, "cores": os.cpu_count() or 4}
+    hw = {"gpu": "", "vram": 0.0, "ram": 0.0, "cores": os.cpu_count() or 4, "other_gpu": "", "other_vram": 0.0}
     try:
         import subprocess
         out = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
@@ -335,6 +342,28 @@ def detect_hardware() -> dict:
             hw["gpu"], hw["vram"] = name.strip(), float(mem) / 1024
     except Exception:
         pass
+    if not hw["gpu"]:
+        # AMD/Intel-Karten: Whisper kann sie nicht nutzen, Ollama (KI) aber oft schon
+        try:
+            import winreg
+            base = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, base) as k:
+                for i in range(winreg.QueryInfoKey(k)[0]):
+                    try:
+                        with winreg.OpenKey(k, winreg.EnumKey(k, i)) as sub:
+                            name = winreg.QueryValueEx(sub, "DriverDesc")[0]
+                            try:
+                                mem = winreg.QueryValueEx(sub, "HardwareInformation.qwMemorySize")[0]
+                            except OSError:
+                                mem = 0
+                            if isinstance(mem, bytes):
+                                mem = int.from_bytes(mem, "little")
+                            if mem / 1024 ** 3 > hw["other_vram"]:
+                                hw["other_gpu"], hw["other_vram"] = name, mem / 1024 ** 3
+                    except OSError:
+                        continue
+        except Exception:
+            pass
     try:
         import psutil
         hw["ram"] = psutil.virtual_memory().total / 1024 ** 3
@@ -349,6 +378,8 @@ def auto_stufe(hw: dict) -> str:
         return "stark"
     if hw["vram"] >= 4:
         return "mittel"
+    if hw["cores"] >= 6 and hw["ram"] >= 12:
+        return "cpu"
     return "schwach"
 
 
@@ -363,7 +394,7 @@ def load_whisper(args, status):
     if args.cpu or not has_gpu:
         status("Lade Modell (CPU)…")
         return WhisperModel("small" if args.model == "large-v3-turbo" else args.model, device="cpu", compute_type="int8",
-                            cpu_threads=2)   # nur 2 Kerne: das Spiel braucht den Rest
+                            cpu_threads=args.threads)   # wenige Kerne: das Spiel braucht den Rest
     try:
         status(f"Lade Modell {args.model} (GPU)…")
         m = WhisperModel(args.model, device="cuda", compute_type="int8_float16", cpu_threads=2)
@@ -411,6 +442,9 @@ class Worker(threading.Thread):
                                            temperature=0.0,
                                            max_new_tokens=min(160, int(len(audio) / TARGET_SR * 8) + 12))
                 text = clean_transcript(" ".join(s.text.strip() for s in segs))
+                if re.sub(r"\W", "", text).lower() in PROMPT_ECHO:
+                    text = ""                     # Whisper hat bei Rauschen nur den Hinweistext nachgeplappert
+                text = self.idx.correct(text)     # knapp verhörte Gesetzeswörter geradebiegen
             finally:
                 STT_BUSY.clear()
             if len(text) < 4:
@@ -975,7 +1009,7 @@ def main():
     ap.add_argument("--hotkey", default=settings.get("hotkey", "ctrl+alt+p"),
                     help="Pause-Taste, z.B. f9, pause, ctrl+alt+p ('' = keine). Lässt sich auch im Overlay über '⌨ Taste' ändern.")
     ap.add_argument("--no-ai", action="store_true", help="Keine KI-Antwort, nur die Gesetzesstelle anzeigen")
-    ap.add_argument("--leistung", choices=["auto", "schwach", "mittel", "stark", "spar", "voll"],
+    ap.add_argument("--leistung", choices=["auto", "schwach", "cpu", "mittel", "stark", "spar", "voll"],
                     default=settings.get("leistung", "auto"),
                     help="auto (Standard) = passend zum PC. schwach/mittel/stark = Spielmodus für schwache, mittlere, "
                          "starke PCs. voll = schnellste Antworten, nur ohne Spiel sinnvoll")
@@ -1006,10 +1040,15 @@ def main():
         args.model = prof["whisper"]
     if prof["cpu"]:
         args.cpu = True
+    args.threads = prof.get("threads", 2)
+    ai_extra = dict(prof["ai"])
+    if prof["cpu"] and hw["other_vram"] >= 6 and "num_gpu" in ai_extra:
+        ai_extra.pop("num_gpu")              # AMD-Karte: Ollama darf sie selbst nutzen
     if args.live is None:
         args.live = not spar
-    ai_extra = prof["ai"]
-    hw_text = (f"{hw['gpu']} ({hw['vram']:.0f} GB)" if hw["gpu"] else "keine NVIDIA-Grafikkarte") + \
+    hw_text = (f"{hw['gpu']} ({hw['vram']:.0f} GB)" if hw["gpu"] else
+               f"{hw['other_gpu']} ({hw['other_vram']:.0f} GB, nur für die KI)" if hw["other_gpu"] and hw["other_vram"] >= 2
+               else "keine NVIDIA-Grafikkarte") + \
               f", {hw['ram']:.0f} GB RAM, {hw['cores']} Kerne"
 
     if args.list_devices:

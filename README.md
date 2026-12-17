@@ -75,6 +75,7 @@ z. B. „Leistungsstufe mittel · GTX 1660 (6 GB)“.
 |---|---|---|---|
 | stark | NVIDIA ab 8 GB | auf der Grafikkarte (0,3 GB) | halb auf der Grafikkarte (1,8 GB) |
 | mittel | NVIDIA 4–8 GB | kleineres Modell auf der Grafikkarte (0,2 GB) | kleiner Teil auf der Grafikkarte (ca. 1,2 GB) |
+| cpu | keine NVIDIA (z. B. AMD-Karte), aber ab 6 Kernen + 12 GB RAM | genaueres Modell auf 4 Prozessorkernen | **aus** (einschaltbar; eine AMD-Karte darf die KI nutzen) |
 | schwach | keine oder kleine NVIDIA | auf 2 Prozessorkernen | **aus** (über den Knopf einschaltbar, dann langsam) |
 
 In allen Stufen gilt:
@@ -85,6 +86,8 @@ In allen Stufen gilt:
   das Programm braucht fast keine Leistung mehr.
 
 Läuft es trotzdem nicht flüssig, eine Stufe tiefer erzwingen, z. B. `start.bat --leistung schwach`.
+
+**Spracherkennung:** Die Spracherkennung läuft nur auf NVIDIA-Karten, sonst auf dem Prozessor. Verhörte Gesetzeswörter („Beweiführung“, „Untersuchung Haft“) werden mit den Wörtern aus den Gesetzestiteln korrigiert. Wird die Paragraphen-Nummer falsch verstanden, erkennt das Programm den Paragraphen an seinem Titel („Paragraph A, Globale Durchsuchungsbeschlüsse“ → § 11 StPO).
 Ohne Spiel geht es am schnellsten mit `start.bat --leistung voll`.
 
 **Pause-Taste:** Keine normale Buchstaben- oder Zahlentaste wählen (z. B. „1“). Die geht sonst im Spiel und im Chat
@@ -98,7 +101,7 @@ Eigene Dokumente (Dienstanweisung, Fuhrparkregelung …) als `.txt` in den Ordne
 ## Optionen (für start.bat, z. B. `start.bat --hotkey f9`)
 | Option | Bedeutung |
 |---|---|
-| `--leistung schwach` | Stufe erzwingen: `schwach`, `mittel`, `stark` oder `voll` (Standard `auto`) |
+| `--leistung schwach` | Stufe erzwingen: `schwach`, `cpu`, `mittel`, `stark` oder `voll` (Standard `auto`) |
 | `--live` | Frage schon während des Sprechens anzeigen (im Spielmodus sonst aus) |
 | `--model large-v3-turbo` | genauere Spracherkennung (+0,6 GB Grafikspeicher) |
 | `--ai-model gemma3:12b` | anderes Ollama-Modell (vorher `ollama pull …`); größer = besser, braucht mehr Grafikspeicher |

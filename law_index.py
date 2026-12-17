@@ -327,6 +327,8 @@ class LawIndex:
         alld = json.loads(path.read_text(encoding="utf-8"))
         self.docs = [d for d in alld if not is_void_doc(d)]
         self.void = [d for d in alld if is_void_doc(d)]          # entfallene Paragraphen/Absätze
+        self._build_vocab()
+        self._build_titles()
         full = [f"{d['book']} {d['title']} {d['text']}" for d in self.docs]
         heads = [f"{d['book']} {d['title']}" for d in self.docs]
         self.w = BM25([word_tokens(t) for t in full])           # Wörter im ganzen Abschnitt
@@ -397,6 +399,112 @@ class LawIndex:
             s[i] = s.get(i, 0) + syn_weight * v   # Synonyme zählen schwächer als die echten Wörter
         return self._norm(s)
 
+    # ------------------------------------------------------------------ Hörfehler korrigieren
+    def _build_vocab(self):
+        known, vocab = set(), {}
+        for d in self.docs + self.void:
+            known.update(w.lower() for w in re.findall(r"[^\W\d_]+", d["title"] + " " + d["text"]))
+            m = (re.match(r"§\s*\d+\s+Abs\.\s*\d+\s+\w+\s+–\s+(.+)", d["title"])       # Strafkatalog-Tat
+                 or re.match(r"(?:§+|Art\.?)\s*\d+\w?\s+([^–(:]+)", d["title"]))
+            if m:
+                for w in re.findall(r"[^\W\d_]{6,}", m.group(1)):
+                    vocab.setdefault(w.lower(), w)
+        for w in ("Durchsuchungsbeschluss", "Hausdurchsuchung", "Hafteinheiten", "Beamtenbeleidigung", "Haftbefehl",
+                  "Dienstanweisung", "Strafkatalog", "Sicherheitsfreigabe", "Beschlagnahmung", "Geldstrafe"):
+            vocab.setdefault(w.lower(), w)
+        self._known, self._vocab = known, vocab
+        self._vlist = list(vocab)
+
+    def _close(self, word: str, cutoff: float):
+        import difflib
+        m = difflib.get_close_matches(word, self._vlist, 1, cutoff)
+        return self._vocab[m[0]] if m else None
+
+    def correct(self, text: str) -> str:
+        """'Beweiführung' -> 'Beweisführung', 'Untersuchung Haft' -> 'Untersuchungshaft',
+        'Durchsurance Beschluss' -> 'Durchsuchungsbeschluss'. Nur Wörter aus den Gesetzestiteln."""
+        if not text or not hasattr(self, "_vocab"):
+            return text
+        parts = re.split(r"([^\W\d_]+)", text)          # ungerade Indizes = Wörter
+        words = list(range(1, len(parts), 2))
+        out, i = [], 0
+        while i < len(words):
+            done = False
+            for n in (3, 2):                                # erst zusammengeschriebene Wörter versuchen
+                if i + n > len(words):
+                    continue
+                idxs = words[i: i + n]
+                if any(not re.fullmatch(r"[\s,\-]*", parts[k + 1]) for k in idxs[:-1]):
+                    continue                                # nur über Leerzeichen/Komma/Bindestrich verbinden
+                joined = "".join(parts[k] for k in idxs).lower()
+                if len(joined) < 9:
+                    continue
+                cut = 0.86 if len(joined) < 15 else 0.78
+                hit = self._close(joined, cut)
+                if hit:
+                    import difflib
+                    r_all = difflib.SequenceMatcher(None, joined, hit.lower()).ratio()
+                    for sub in (idxs[1:], idxs[:-1]):      # erstes/letztes Wort gehört nicht dazu
+                        rest = "".join(parts[k] for k in sub).lower()
+                        if difflib.SequenceMatcher(None, rest, hit.lower()).ratio() >= r_all:
+                            hit = None
+                            break
+                if hit:
+                    out.append((idxs, hit))
+                    i += n
+                    done = True
+                    break
+            if done:
+                continue
+            k = words[i]
+            w = parts[k]
+            if len(w) >= 5 and w.lower() not in self._known:
+                hit = self._close(w.lower(), 0.8)
+                lw = w.lower()
+                if hit and abs(len(hit) - len(lw)) <= 2 and hit.lower()[: len(lw) - 2] == lw[: len(lw) - 2]:
+                    hit = None                              # nur andere Endung ("schwerem"/"Schwere"): lassen
+                if hit:
+                    out.append(([k], hit))
+            i += 1
+        for idxs, hit in out:
+            parts[idxs[0]] = hit
+            for k in idxs[1:]:
+                parts[k] = ""
+                parts[k - 1] = ""                           # Trenner davor entfernen
+        text = "".join(parts)
+        # "Paragraph für" = "Paragraph vier"
+        text = re.sub(r"\b(Paragra(?:ph|f)|§)\s+für\b", r"\1 4", text, flags=re.I)
+        return re.sub(r"\s{2,}", " ", text).strip()
+
+    # ------------------------------------------------------------------ Paragraph am Titel erkennen
+    def _build_titles(self):
+        t = {}
+        for d in self.docs:
+            if d["book"].startswith("Strafkatalog"):
+                continue
+            m = re.match(r"(§+|Art\.?)\s*(\d+\w?)\s+([^–(:]+)", d["title"])
+            code = re.search(r"\[(\w+)\]", d["book"])
+            if m and code:
+                words = [w.lower() for w in re.findall(r"[^\W\d_]{4,}", m.group(3)) if w.lower() not in ("gg",)]
+                if words and sum(map(len, words)) >= 8:
+                    t.setdefault((code.group(1), m.group(2)), words)
+        self._titles = t
+
+    def title_ref(self, query: str):
+        """'Definiere Paragraph A, Globale Durchsuchungsbeschlüsse, StPO' -> ('11', '[StPO]') über den Titel."""
+        import difflib
+        if not hasattr(self, "_titles"):
+            return None
+        qw = [w.lower() for w in re.findall(r"[^\W\d_]+", query)]
+        qj = [qw[i] + qw[i + 1] for i in range(len(qw) - 1)]
+        cand = qw + qj
+        best = None
+        for (code, num), words in self._titles.items():
+            ok = all(difflib.get_close_matches(w, cand, 1, 0.8) for w in words)
+            if ok and (best is None or sum(map(len, words)) > best[0]):
+                best = (sum(map(len, words)), num, code)
+        return (best[1], f"[{best[2]}]") if best else None
+
     def search(self, query: str, k: int = 3) -> list[tuple[float, dict]]:
         if not wants_includes(query) or PARA_RE.search(query):
             return self._name_boost(query, self._search(query, max(k, 8)))[:k]
@@ -422,7 +530,20 @@ class LawIndex:
             words = [w for w in re.findall(r"\w+", m.group(1).lower()) if len(w) > 2]
             return 1.0 + 0.1 * len(words) if words and all(w in q for w in words) else 1.0
         if hits and not hits[0][1].get("_ref"):
+            def absnr(d):
+                m = re.match(r"§\s*\d+\s+Abs\.\s*(\d+)", d["title"])
+                return int(m.group(1)) if m else 0
+            # bei Gleichstand der erste Absatz (Normalfall: KFZ vor Wasser- und Luftfahrzeug)
             hits = sorted(((sc * bonus(d), d) for sc, d in hits), key=lambda h: -h[0])
+            groups, out = [], []
+            for h in hits:                       # fast gleiche Werte (< 1,5 %) = Gleichstand
+                if groups and h[0] >= groups[-1][0][0] * 0.985:
+                    groups[-1].append(h)
+                else:
+                    groups.append([h])
+            for g in groups:
+                out += sorted(g, key=lambda h: absnr(h[1])) if all(absnr(x[1]) for x in g) else g
+            hits = out
             top = hits[0][0]
             if top > 1.0:                        # Skala beibehalten (0..1)
                 hits = [(sc / top, d) for sc, d in hits]
@@ -453,6 +574,12 @@ class LawIndex:
 
         # Paragraphen-Nennung ("Paragraph 7 StPO"): den GANZEN Paragraphen als ersten Treffer zeigen
         ref = paragraph_ref(query)
+        if re.search(r"paragra|§|artikel|\bpara\b", query, re.I):
+            tr = self.title_ref(query)
+            # Nummer verhört ("Paragraph A") oder falsch ("Paragraph 1 Globale Durchsuchungsbeschlüsse"):
+            # der genannte Titel zählt
+            if tr and (not ref or (ref[0] != tr[0] and (ref[2] in (None, tr[1])))):
+                ref = (tr[0], ref[1] if ref else None, tr[1])
         if ref:
             whole = self.paragraph(*ref, prefer=[d["book"] for _, d in hits])
             if whole:
