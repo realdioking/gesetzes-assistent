@@ -192,7 +192,9 @@ Inhalt:
 - In jede Zeile nur den Inhalt von genau diesem Absatz.
 - Jede Zahl gehört zu demselben Begriff wie im Text. Beispiel: "Kaution hinterlegt und mindestens 75 HE Haftstrafe" ist NICHT "Kaution von 75 HE".
 - Bedingungen genau übernehmen: "und" bleibt "und", "oder" bleibt "oder", Verbote bleiben Verbote, Ausnahmen bleiben Ausnahmen. Wer etwas darf, muss oder entscheidet, bleibt gleich.
-- Das Wichtige behalten: wer, was, Zahlen, Fristen, Bedingungen, Häufigkeiten ("mindestens zweimal"). Nichts dazuerfinden.
+- Inhaltlich ganz nah am Text bleiben: dieselbe Aussage, nur einfacher und lockerer gesagt. Lieber ein Wort aus dem Text behalten als eins erfinden. Zeitpunkte genau lassen ("nach dem Urteil" bleibt "nach dem Urteil").
+- Das Wichtige behalten: wer, was, Zahlen, Fristen, Bedingungen, Häufigkeiten ("mindestens zweimal"). Jede genannte Behörde und Person nennen, keine weglassen. Nichts dazuerfinden.
+- Ränge mit Plus so sagen: "Rang 5+" = "ab Rang 5".
 - Zahlen als Ziffern schreiben, genau wie im Text (7,5 Stunden, 5 Tage, 75 HE).
 - Ämter und Behörden mit ihrem Namen lassen (Oberster Gerichtshof, Gouverneur, Justiz, Staatsanwaltschaft).
 - Paragraphennummern weglassen, nur sagen, worum es geht (z. B. "Fallüberprüfung" statt "§ 26 StPO").
@@ -214,6 +216,163 @@ PARA_EXAMPLE_A = """0) Da geht's um Hausfriedensbruch.
 _PARA_LINE = re.compile(r"(?m)^\s*(?:\*\*)?\(?(\d{1,2}\w?)\)(?:\*\*)?\s*")
 
 
+# Gesetzeswörter, die das kleine Modell gern falsch versteht -> Bedeutung mitgeben, wenn sie vorkommen
+GLOSSAR = [
+    (r"erlass", "erlassen / Hafterlass = Haft streichen, jemandem Haft schenken (sag 'erlassen' oder 'streichen'). NICHT verhängen oder geben"),
+    (r"insass", "Insasse = jemand, der schon im Gefängnis sitzt (sag 'Insasse' oder 'wer im Knast sitzt')"),
+    (r"tatverdächtig", "Tatverdächtiger = jemand, der beschuldigt ist (noch nicht im Gefängnis)"),
+    (r"beschuldigt", "Beschuldigter = Person, gegen die wegen einer Tat ermittelt wird"),
+    (r"obliegt|obliegen", "X obliegt Y = Y ist für X zuständig"),
+    (r"bedarf", "bedarf der Genehmigung = braucht eine Genehmigung"),
+    (r"rechtsvertretung", "Rechtsvertretung = Anwalt"),
+    (r"dritte", "Dritte = andere Leute, nicht die Beteiligten selbst"),
+    (r"einlassung", "Einlassung = Aussage des Verdächtigen zu den Vorwürfen"),
+    (r"entfällt|entfallen", "entfällt = gibt es nicht / fällt weg"),
+    (r"verwirk", "verwirkt = man verliert das Recht"),
+    (r"vollstreck", "vollstrecken = umsetzen, durchführen"),
+    (r"gewährung|gewähr", "gewähren = erlauben, zugestehen"),
+    (r"unverzüglich", "unverzüglich = sofort"),
+    (r"rang\s*\d+\s*\+", "Rang 5+ = Rang 5 oder höher. Ränge immer mit Behörde und Zahl nennen"),
+    (r"exekutiv", "Exekutivbeamte = Beamte der Exekutive (z. B. Polizei, FIB). Nicht mit Justizbeamten verwechseln"),
+    (r"justizbeamt", "Justizbeamter = Beamter der Justiz. So lassen, nicht 'Richter' daraus machen"),
+    (r"reduzier|verkürz|minder", "reduzieren / verkürzen / mindern = weniger machen"),
+    (r"ausschließlich", "ausschließlich = nur"),
+    (r"unzulässig", "unzulässig = nicht erlaubt"),
+]
+# (Wort im Gesetz, Wort in der Antwort, Hinweis): Antwort hat das Gegenteil geschrieben
+GEGENTEIL = [
+    (r"erlass", r"verhäng|aufbrumm|verurteil", "erlassen heißt Haft streichen, nicht verhängen"),
+    (r"verboten|untersagt|nicht gestattet|unzulässig", r"\b(darf|dürfen|erlaubt)\b(?!.*\bnicht\b)", "es ist verboten"),
+    (r"insass", r"tatverdächtig|verdächtig", "es geht um Insassen (sitzen schon im Gefängnis)"),
+    (r"tatverdächtig", r"insass|häftling", "es geht um Tatverdächtige, nicht um Insassen"),
+]
+
+
+def glossar_for(text: str) -> str:
+    low = text.lower()
+    hints = [h for pat, h in GLOSSAR if re.search(pat, low)]
+    return ("Wortbedeutungen:\n- " + "\n- ".join(hints) + "\n\n") if hints else ""
+
+
+def _must_numbers(src: str) -> set[str]:
+    """Zahlen, die in den Satz gehören (ohne Verweise wie 'Abs. 3, 4 und 7' oder '§ 26 StPO')."""
+    t = re.sub(r"(?:§+|Abs\.|Absatz|Absätze|Art\.|Artikel|Nr\.)\s*\d+\w?(?:\s*(?:,|und|oder|-|bis)\s*\d+\w?)*", " ", src)
+    t = re.sub(r"\b\d+\s*(?:StPO|StGB|StVO|BtMG|AGB|AgB|GG)\b", " ", t)
+    return {n.replace(".", "") for n in re.findall(r"\d+(?:[.,]\d+)?", t)}
+
+
+# (Wort im Gesetz, eins davon muss in der Antwort stehen, Hinweis)
+PFLICHT = [
+    (r"erlass", r"erlass|streich|schenk|nachlass|kürz|reduzier|weniger", "erlassen = Haft streichen, schreib 'erlassen' oder 'streichen'"),
+    (r"insass", r"insass|gefängnis|knast|häftling|inhaftiert|sitzt|sitzen", "es geht um Insassen (wer schon im Gefängnis sitzt)"),
+    (r"tatverdächtig", r"verdächtig|beschuldigt", "es geht um Tatverdächtige"),
+    (r"verboten|untersagt", r"verboten|nicht|kein|untersagt", "es ist verboten"),
+    (r"justizbeamt", r"justiz", "Justizbeamter (nicht Richter)"),
+]
+# Behörden/Ämter: was im Absatz steht, muss in den Satz (Kurzform zählt auch)
+STELLEN = [
+    (r"staatsanwalt", r"staatsanwalt|\bsta\b", "Staatsanwaltschaft"),
+    (r"military police", r"military police|\bmp\b|militärpoliz", "Military Police"),
+    (r"federal investigation|\bfib\b", r"federal investigation|\bfib\b|\bfbi\b", "FIB"),
+    (r"international affairs|\biaa\b", r"international affairs|\biaa\b", "International Affairs Agency (IAA)"),
+    (r"\blspd\b", r"\blspd\b", "LSPD"),
+    (r"\barmy\b", r"\barmy\b|armee", "Army"),
+    (r"generalstab", r"generalstab", "Generalstab"),
+    (r"gouverneur", r"gouverneur", "Gouverneur"),
+    (r"oberste[nr]? gerichtshof", r"oberste[nr]? gerichtshof", "Oberster Gerichtshof"),
+    (r"justizminister", r"justizminister", "Justizminister"),
+    (r"secret service", r"secret service", "Secret Service"),
+]
+ZAHLWORT = {"null": "0", "eins": "1", "ein": "1", "eine": "1", "zwei": "2", "zweimal": "2", "drei": "3", "dreimal": "3",
+            "vier": "4", "fünf": "5", "sechs": "6", "sieben": "7", "acht": "8", "neun": "9", "zehn": "10",
+            "elf": "11", "zwölf": "12", "zwanzig": "20", "dreißig": "30", "fünfzig": "50", "hundert": "100"}
+
+
+EINFACH = [                       # Amtsdeutsch -> Alltagsdeutsch, ohne KI (Bedeutung bleibt sicher gleich)
+    (r"\bRang\s*(\d+)\s*\+", r"ab Rang \1"),
+    (r"\bHafteinheiten\b", "HE"),
+    (r"\bgemä(?:ß|ss)\b|\bgem\.", "nach"),
+    (r"\bbedarf der Genehmigung\b", "braucht die Genehmigung"),
+    (r"\bbedarf\b", "braucht"),
+    (r"\bDas Erlassen von\b", "Das Streichen (Erlassen) von"),
+    (r"\bBei Hafterlass\b", "Beim Streichen von Haft (Hafterlass)"),
+    (r"\bobliegt der\b", "ist Sache der"),
+    (r"\bobliegt dem\b", "ist Sache des"),
+    (r"\bSofern\b", "Wenn"), (r"\bsofern\b", "wenn"),
+    (r"\bunverzüglich\b", "sofort"),
+    (r"\bausschließlich\b", "nur"),
+    (r"\bunzulässig\b", "nicht erlaubt"),
+    (r"\bzulässig\b", "erlaubt"),
+    (r"\bist verwirkt\b", "verfällt"),
+    (r"\bExekutivbeamten\b", "Beamten"), (r"\bExekutivbeamte\b", "Beamte"),
+    (r"\bRechtsvertretung\b", "Anwalt (Rechtsvertretung)"),
+]
+
+
+def simplify(text: str) -> str:
+    for pat, rep in EINFACH:
+        text = re.sub(pat, rep, text)
+    text = re.sub(r"\s*\((?:OOC|ooc)[^)]*\)", "", text)      # OOC-Hinweise gehören nicht in die Antwort
+    text = re.sub(r"\s*•\s*", "; ", text).strip("; ")
+    return re.sub(r"\s{2,}", " ", text)
+
+
+def rank_note(src: str, line: str = "") -> str:
+    """'LSPD Rang 3+/FIB Rang 2+' -> '(LSPD ab Rang 3, FIB ab Rang 2)' - nur was im Satz noch fehlt."""
+    pairs = [(w, n) for w, n in re.findall(r"\b([A-ZÄÖÜ][\wÄÖÜäöü-]*)\s+Rang\s*(\d+)\s*\+", src)
+             if not re.search(rf"{re.escape(w[:5])}\w*\W+(?:\w+\W+){{0,3}}?(?:ab|mindestens)\s+rang\s*{n}\b", line, re.I)]
+    return "(" + ", ".join(f"{w} ab Rang {n}" for w, n in pairs) + ")" if pairs else ""
+
+
+def _patch(src: str, line: str, probs: list[str]) -> str:
+    """Satz stimmt nach der Nachbesserung immer noch nicht: Fehlendes anhängen,
+    oder - wenn etwas ins Gegenteil verdreht ist - die vereinfachte Fassung des Gesetzestexts nehmen."""
+    sinn = {h for _, _, h in GEGENTEIL} | {h for _, _, h in PFLICHT}
+    if not line or any(p in sinn for p in probs) or any(p.startswith("Satz fehlt") for p in probs):
+        t = simplify(src)
+        t = re.sub(r"\s*\((?:OOC|ooc)[^)]*\)", "", t)
+        return t[0].upper() + t[1:] if t else line
+    extra = []
+    note = rank_note(src, line) if any("Rang" in p for p in probs) else ""
+    if note:
+        extra.append(note[1:-1])
+    for p in probs:
+        if p.startswith("diese Stellen fehlen: "):
+            names = [n for n in p.split(": ", 1)[1].split(", ") if n.split()[0].lower() not in note.lower()]
+            if names:
+                extra.append("dazu auch: " + ", ".join(names))
+        elif p.startswith("diese Zahlen müssen mit rein: ") and not any("Rang" in q for q in probs):
+            return simplify(src)            # Zahl fehlt -> lieber der sichere Text
+    return line.rstrip(".") + (" (" + "; ".join(extra) + ")." if extra else ".")
+
+
+def check_line(src: str, line: str) -> list[str]:
+    """Was an dieser Zeile nicht stimmt (leer = ok)."""
+    if not line:
+        return ["Satz fehlt"]
+    probs = []
+    have = {n.replace(".", "") for n in re.findall(r"\d+(?:[.,]\d+)?", line)}
+    have |= {ZAHLWORT[w] for w in re.findall(r"[a-zäöüß]+", line.lower()) if w in ZAHLWORT}
+    miss = sorted(n for n in _must_numbers(src) if n not in have)
+    if miss:
+        probs.append("diese Zahlen müssen mit rein: " + ", ".join(miss))
+    ls, ll = src.lower(), line.lower()
+    for r in re.findall(r"rang\s*(\d+)\s*\+", ls):
+        if not re.search(rf"(?:ab|mindestens)\s+rang\s*{r}\b|rang\s*{r}\s*\+|rang\s*{r}\s+(?:oder|und)\s+(?:höher|mehr|drüber)", ll):
+            probs.append(f"'Rang {r}+' heißt 'ab Rang {r}', das muss so drin sein")
+            break
+    for a, b, hint in PFLICHT:
+        if re.search(a, ls) and not re.search(b, ll):
+            probs.append(hint)
+    miss = [name for a, b, name in STELLEN if re.search(a, ls) and not re.search(b, ll)]
+    if miss:
+        probs.append("diese Stellen fehlen: " + ", ".join(miss))
+    for a, b, hint in GEGENTEIL:
+        if re.search(a, ls) and re.search(b, ll) and not re.search(b, ls):
+            probs.append(hint)
+    return probs
+
+
 def paragraph_parts(d: dict) -> list[tuple[str, str]]:
     """'Abs. 1: …\nAbs. 2: …' -> [('1', '…'), ('2', '…')] ohne entfallene Absätze."""
     out = []
@@ -224,13 +383,52 @@ def paragraph_parts(d: dict) -> list[tuple[str, str]]:
     return out
 
 
+def _para_lines(raw: str) -> dict[str, str]:
+    raw = re.sub(r"<think>.*?(</think>|$)", "", raw, flags=re.S)
+    out, cur = {}, None
+    for line in raw.split("\n"):
+        m = _PARA_LINE.match(line)
+        if m:
+            cur = m.group(1)
+            out[cur] = line[m.end():].strip()
+        elif cur and line.strip():
+            out[cur] += " " + line.strip()
+    return out
+
+
+def _tidy(line: str) -> str:
+    line = _clean(line).strip()
+    line = re.sub(r"^(?:Das|Es|Hier|Da) geht(?:[’']s)? (?:hier |es )?um\b", "Da geht's um", line)
+    return (line[0].upper() + line[1:]) if line else ""
+
+
+def _fix_line(src: str, probs: list[str], model: str, extra: dict | None, prev: str) -> str:
+    """Einen einzelnen Absatz neu formulieren, mit konkretem Hinweis, was fehlte."""
+    payload = {
+        "model": model, "stream": False, "keep_alive": KEEP_ALIVE,
+        "options": {**BASE_OPTIONS, **(extra or {}), "num_predict": 140},
+        "messages": [
+            {"role": "system", "content": PARA_SYSTEM},
+            {"role": "user", "content": glossar_for(src) + "Sag nur diesen einen Absatz in 1 bis 2 kurzen, lockeren Sätzen "
+                                        "in eigenen Worten, ohne Nummer davor.\n"
+                                        f"Absatz: {simplify(src)}\n\nDein erster Versuch war: {prev}\n"
+                                        f"Das stimmte nicht: {'; '.join(probs)}.\nNeuer Satz:"},
+        ],
+    }
+    if model.startswith(("qwen3", "deepseek", "gpt-oss")):
+        payload["think"] = False
+    r = requests.post(f"{OLLAMA_URL}/api/chat", json=payload, timeout=(5, 60))
+    r.raise_for_status()
+    return _tidy(_PARA_LINE.sub("", r.json().get("message", {}).get("content", "")).replace("\n", " "))
+
+
 def _para_text(raw: str) -> str:
     """'0) …\n1) …' -> Zeilen ohne Nummern, für die Anzeige."""
     raw = re.sub(r"<think>.*?(</think>|$)", "", raw, flags=re.S)
     lines = []
     for line in _PARA_LINE.sub("", raw).split("\n"):
         line = _clean(line).strip()
-        line = re.sub(r"^(?:Das|Es) geht (?:hier )?um\b", "Da geht's um", line)
+        line = re.sub(r"^(?:Das|Es|Hier|Da) geht(?:[’']s)? (?:hier |es )?um\b", "Da geht's um", line)
         if line:
             lines.append(line[0].upper() + line[1:])
     return "\n".join(lines)
@@ -242,7 +440,7 @@ def ask_paragraph(doc: dict, on_text, model: str, extra: dict | None = None,
     parts = paragraph_parts(doc)
     book = re.search(r"\[(\w+)\]", doc.get("book", ""))
     head = f"Paragraph: {doc['title']}" + (f" ({book.group(1)})" if book else "")
-    body = "\n".join(str(n) + ") " + re.sub(r"\s*•\s*", "; ", t).strip("; ") for n, t in parts)
+    body = "\n".join(str(n) + ") " + simplify(t) for n, t in parts)
     payload = {
         "model": model, "stream": True, "keep_alive": KEEP_ALIVE,
         "options": {**BASE_OPTIONS, **(extra or {}), **({"temperature": temperature} if temperature else {}),
@@ -251,7 +449,7 @@ def ask_paragraph(doc: dict, on_text, model: str, extra: dict | None = None,
             {"role": "system", "content": PARA_SYSTEM},
             {"role": "user", "content": PARA_EXAMPLE_Q},
             {"role": "assistant", "content": PARA_EXAMPLE_A},
-            {"role": "user", "content": f"{head}\n{body}" + (" /no_think" if model.startswith("qwen3") else "")},
+            {"role": "user", "content": glossar_for(body) + f"{head}\n{body}" + (" /no_think" if model.startswith("qwen3") else "")},
         ],
     }
     if model.startswith(("qwen3", "deepseek", "gpt-oss")):
@@ -272,7 +470,26 @@ def ask_paragraph(doc: dict, on_text, model: str, extra: dict | None = None,
                 on_text(text)
             if data.get("done"):
                 break
-    text = _para_text(raw)
+    # Gegenprüfung: jede Zeile gegen ihren Absatz (Zahlen/Ränge drin? nichts ins Gegenteil verdreht?)
+    got = _para_lines(raw)
+    lines = [_tidy(got.get("0", ""))] if got.get("0") else []
+    fixed = 0
+    for n, src in parts:
+        line = _tidy(got.get(n, ""))
+        probs = check_line(src, line)
+        if probs and fixed < 6:
+            fixed += 1
+            try:                            # Nachbesserung zählt nur, wenn sie ganz stimmt
+                new = _fix_line(src, probs, model, extra, line)
+                if new and not check_line(src, new):
+                    line, probs = new, []
+            except Exception:
+                pass
+        if probs:
+            line = _patch(src, line, probs)
+        if line:
+            lines.append(line)
+    text = "\n".join(lines) or _para_text(raw)
     return (text + "\nQuelle: " + source_of([(1.0, doc)])) if text else ""
 
 

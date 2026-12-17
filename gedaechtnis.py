@@ -99,7 +99,7 @@ class Memory:
         best, best_s = None, 0.0
         with self.lock:
             for e in self.entries:
-                if e.get("v", 1) < 3 and (e.get("ref") or "\n" in e.get("answer", "")):
+                if e.get("v", 1) < 4 and (e.get("ref") or "\n" in e.get("answer", "")):
                     continue                 # Paragraphen-Antwort aus alter Version (Absätze vermischt)
                 same_doc = e["doc"] == key
                 if ref or e.get("ref"):
@@ -137,7 +137,7 @@ class Memory:
         with self.lock:
             if entry is None:
                 entry = {"id": self._next, "q": question, "words": sorted(q_words(question)),
-                         "ref": ref_of(question), "doc": key, "v": 3,
+                         "ref": ref_of(question), "doc": key, "v": 4,
                          "hash": h, "answer": answer, "good": 0, "bad": 0, "asked": 1, "rejected": [],
                          "ts": time.time()}
                 self._next += 1
@@ -152,7 +152,7 @@ class Memory:
                 else:
                     entry["asked"] = entry.get("asked", 0) + 1
                 if answer != entry["answer"]:
-                    entry["answer"], entry["v"] = answer, 3
+                    entry["answer"], entry["v"] = answer, 4
                     entry["good"] = 0                  # neue Antwort muss sich erst bewähren
                 entry["doc"], entry["hash"], entry["ts"] = key, h, time.time()
             self._save()
