@@ -70,6 +70,8 @@ def split_sections(lines, source, default_book, detect_books=False, bold_section
     def flush():
         nonlocal cur_title, cur_body
         body = [b for b in cur_body if b]
+        if not body and cur_title and re.search(r"entf(?:ä|ae)llt", cur_title, re.I):
+            body = ["Entfällt"]                 # "§ 6 ENTFÄLLT" ohne Text
         if body or cur_title:
             out.extend(chunk(book, cur_title or chapter, body, source))
         cur_title, cur_body = None, []
@@ -293,7 +295,10 @@ def main():
     uniq, keys = [], set()
     for s in all_sections:
         k = (s["book"], s["title"], s["text"][:200])
-        if k not in keys and len(s["text"]) > 10:
+        void = re.search(r"entf(?:ä|ae)llt|entfallen", s["title"] + " " + s["text"][:20], re.I)
+        if void and len(s["text"]) <= 10:
+            s["text"] = "Entfällt"              # entfallene Paragraphen merken, damit man das sagen kann
+        if k not in keys and (len(s["text"]) > 10 or void):
             keys.add(k)
             uniq.append(s)
 

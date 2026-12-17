@@ -179,7 +179,11 @@ def paragraph_ref(query: str) -> tuple[str, str | None, str | None] | None:
 
 
 def is_void(text: str) -> bool:
-    return bool(re.fullmatch(r"\W*(entfallen|weggefallen|aufgehoben|gestrichen)\W*", text.strip(), re.I))
+    return bool(re.fullmatch(r"\W*(entfallen|entfällt|entfaellt|weggefallen|aufgehoben|gestrichen)\W*", text.strip(), re.I))
+
+
+def is_void_doc(d: dict) -> bool:
+    return is_void(d["text"]) or bool(re.search(r"–\s*ENTF(?:Ä|AE)LLT\s*$|^§\s*\d+\w?\s+ENTF(?:Ä|AE)LLT", d["title"], re.I))
 
 
 ABBR_END = re.compile(r"(?:\b[A-ZÄÖÜ]\.[A-ZÄÖÜ]|\b(?:Abs|Nr|Art|bzw|ggf|vgl|ca|inkl|evtl|max|min|mind|gem|Std|Min|Sek|St|Ziff|lit|"
@@ -298,7 +302,9 @@ class LawIndex:
     def __init__(self, path: Path = LAWS):
         if not path.exists():
             raise FileNotFoundError(f"{path} fehlt - zuerst scrape_laws.py ausführen.")
-        self.docs = [d for d in json.loads(path.read_text(encoding="utf-8")) if not is_void(d["text"])]
+        alld = json.loads(path.read_text(encoding="utf-8"))
+        self.docs = [d for d in alld if not is_void_doc(d)]
+        self.void = [d for d in alld if is_void_doc(d)]          # entfallene Paragraphen/Absätze
         full = [f"{d['book']} {d['title']} {d['text']}" for d in self.docs]
         heads = [f"{d['book']} {d['title']}" for d in self.docs]
         self.w = BM25([word_tokens(t) for t in full])           # Wörter im ganzen Abschnitt
@@ -420,6 +426,28 @@ class LawIndex:
                 hits = [(2.0, miss)] + hits[: k - 1]
         return hits
 
+    def _void_ref(self, pat, num, absatz, book, stk_code=None) -> dict | None:
+        """Ist der gefragte Paragraph/Absatz entfallen? Dann das sagen (statt 'nicht gefunden')."""
+        for d in self.void:
+            if not pat.match(d["title"]) or (book and book.lower() not in d["book"].lower()):
+                continue
+            if stk_code and not re.search(rf"\b{re.escape(stk_code)}\b", d["title"]):
+                continue
+            if absatz and not re.search(rf"Abs\.?\s*{re.escape(absatz)}\b", d["title"]):
+                if re.search(r"Abs\.", d["title"]):
+                    continue                     # anderer Absatz
+            name = re.sub(r"\s*–\s*ENTF\w*$", "", d["title"]).strip()
+            name = re.sub(r"\bENTF\w*", "", name).strip()
+            name = re.sub(r"\s*–\s*(Abs\.)", r" \1", name)
+            if absatz and f"Abs. {absatz}" not in name:
+                name += f" Abs. {absatz}"
+            code = re.search(r"\[(\w+)\]", d["book"])
+            if code and not re.search(r"\b(StGB|StVO|BtMG|JFG|GeSt)\b", name):
+                name += f" {code.group(1)}"
+            return {"book": d["book"], "title": name, "text": f"{name} ist entfallen, das gilt nicht mehr.",
+                    "void": True, "_ref": True, "_parts": {(d["book"], d["title"])}, "source": d.get("source", "")}
+        return None
+
     def paragraph(self, num: str, absatz: str | None, book: str | None, prefer=()) -> dict | None:
         """Fasst alle Absätze eines Paragraphen (bzw. eines Artikels) zu einem Treffer zusammen."""
         pat = re.compile(rf"^(?:§+|art\.?|artikel)\s*0*{re.escape(num)}(?![\d]|[a-z]\b)", re.I)  # § 26 ≠ § 26a
@@ -431,7 +459,7 @@ class LawIndex:
             if pat.match(d["title"]) and (book is None or book.lower() in d["book"].lower()):
                 groups.setdefault(d["book"], []).append(d)
         if not groups:
-            return None
+            return self._void_ref(pat, num, absatz, book, stk_code)
         # ohne genanntes Gesetz: das Buch nehmen, das die Suche ohnehin oben hatte
         order = [b for b in prefer if b in groups] + list(groups)
         bk = order[0]
@@ -451,6 +479,9 @@ class LawIndex:
             sel = [d for d in parts if re.search(rf"(?:Abs\.?\s*|–\s*{re.escape(num)}\.|§\s*\d+\s+Abs\.\s*){re.escape(absatz)}\b",
                                                   d["title"])]
             if not sel:
+                gone = self._void_ref(pat, num, absatz, bk, stk_code)
+                if gone:
+                    return gone
                 # Absatz gibt es im Gesetz nicht: vielleicht die Strafkatalog-Zeile ("§ 3 Abs. 4 StVO")
                 if not stk_code and code in ("StVO", "JFG", "GeSt", "StGB"):
                     alt = self.paragraph(num, absatz, f"StK:{code}") if code != "StGB" else None
@@ -515,6 +546,8 @@ class LawIndex:
         want_includes = wants_includes(query)
         want_penalty = bool(re.search(r"straf|kostet|bußgeld|busgeld|haft|geld|bekommt|kriegt|passiert", ql))
 
+        if hits[0][1].get("void") or hits[0][1].get("notfound"):
+            return (hits[0][1]["text"], hits[0][1])
         if hits[0][1].get("_ref"):
             hits = hits[:1]          # nach einem bestimmten Paragraphen gefragt: nur der zählt
             d = hits[0][1]
