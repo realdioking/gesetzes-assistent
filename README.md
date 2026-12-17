@@ -43,6 +43,12 @@ Gesetz** da, ohne KI, damit keine Zahl verdreht wird.
 - Das Spiel im Modus **Randloses Fenster** laufen lassen, damit das Overlay sichtbar bleibt.
 - Beim ersten Start wird das Sprachmodell geladen: mit NVIDIA-Karte ca. 1,6 GB, ohne ca. 500 MB.
 
+## Was eine Tat schon enthält
+Im Strafkatalog steht bei vielen Taten „Enthält bereits § …“. Das Programm nennt dazu die **Namen** der
+enthaltenen Taten, nicht nur die Nummern, zum Beispiel: *„Mit drin ist schon: Besitz einer illegalen Waffe und/oder Munition
+(§ 2 Abs. 3 StGB).“* Sind es viele, werden 3 mit Namen genannt und der Rest nur gezählt. Auf die Frage „Was beinhaltet …?“
+kommt die Antwort sofort und genau aus dem Strafkatalog, ohne KI.
+
 ## Die KI lernt dazu (Gedächtnis)
 Das Programm merkt sich jede Frage und die Antwort der KI. Neben der Antwort gibt es zwei Knöpfe:
 

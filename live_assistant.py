@@ -26,7 +26,7 @@ from pathlib import Path
 
 import numpy as np
 
-from law_index import LawIndex, PARA_RE
+from law_index import LawIndex, includes_sentence, wants_includes, PARA_RE
 
 TARGET_SR = 16000
 
@@ -430,10 +430,16 @@ class Worker(threading.Thread):
             quick = self.idx.answer(query, hits[:3])
             dt = time.time() - t0
             self.qid = self.next_id()
-            # Strafenliste: exakt aus dem Gesetz, ohne KI
-            wants = is_question(query) and not (hits and hits[0][1].get("table") and hits[0][1].get("whole"))
+            wants = is_question(query) and not exact_answer(query, hits, quick)
             route_answer(self.mem, self.ai_q, self.ui_q, self.state, self.qid, text, query, hits,
                          quick, dt, wants, self.args.results)
+
+
+def exact_answer(query, hits, quick) -> bool:
+    """Antworten, die genau aus dem Strafkatalog kommen und keine KI brauchen."""
+    if hits and hits[0][1].get("table") and hits[0][1].get("whole"):
+        return True                     # ganzes Strafkatalog-Kapitel: Liste der Taten
+    return bool(quick and quick[1].get("enthaelt_paare") and wants_includes(query))   # "Was beinhaltet …?"
 
 
 def route_answer(mem, ai_q, ui_q, state, qid, heard, query, hits, quick, dt, wants, n_results=3):
@@ -443,7 +449,10 @@ def route_answer(mem, ai_q, ui_q, state, qid, heard, query, hits, quick, dt, wan
         import ai_answer
         mem.asked_again(entry)
         ui_q.put(("result", qid, heard, query, hits[:n_results], quick, dt, False))
-        ui_q.put(("ai", qid, entry["answer"] + "\nQuelle: " + ai_answer.source_of(hits), 0.0,
+        ans = entry["answer"]
+        if quick and quick[1].get("enthaelt_paare") and "Mit drin" not in ans:   # ältere gemerkte Antworten
+            ans = ans.rstrip() + " " + includes_sentence(quick[1])
+        ui_q.put(("ai", qid, ans + "\nQuelle: " + ai_answer.source_of(hits), 0.0,
                   {"id": entry["id"], "mem": True, "asked": entry.get("asked", 1), "question": query,
                    "hits": hits, "quick": quick}))
         return
@@ -509,6 +518,9 @@ class AIWorker(threading.Thread):
                                         extra=self.extra, key=None, examples=examples, rejected=rejected,
                                         on_text=stream, temperature=0.8, max_tokens=max_tok)
                 question = asked_q
+                if res and quick and quick[1].get("enthaelt_paare"):
+                    ans, src = ai_answer.split_source(res)
+                    res = ans.rstrip() + " " + includes_sentence(quick[1]) + (f"\nQuelle: {src}" if src else "")
                 meta = {"question": question, "hits": hits, "quick": quick, "learned": bool(examples or rejected)}
                 if res and self.mem is not None:
                     entry = self.mem.record(question, hits, ai_answer.split_source(res)[0], entry, retry=retry)
@@ -810,8 +822,8 @@ class Overlay:
         t0 = time.time()
         hits = self.idx.search(q, 12)
         qid = self.next_id()
-        wants = not (hits and hits[0][1].get("table") and hits[0][1].get("whole"))
         quick = self.idx.answer(q, hits[:3])
+        wants = not exact_answer(q, hits, quick)
         route_answer(self.mem, self.ai_q, self.ui_q, self.state, qid, q, q, hits, quick,
                      time.time() - t0, wants, 3)
 
@@ -856,6 +868,8 @@ class Overlay:
             src += "   ·   KI-Antwort kommt…"
         elif quick and quick[1].get("table") and quick[1].get("whole"):
             src += "   ·   Strafen genau aus dem Strafkatalog"
+        elif quick and quick[1].get("enthaelt_paare") and wants_includes(query):
+            src += "   ·   genau aus dem Strafkatalog"
         elif self.ai_q is None or not self.state["ai_on"]:
             src += "   ·   (KI aus – nur Gesetzesstelle)"
         else:
@@ -865,7 +879,7 @@ class Overlay:
         for sc, d in hits:
             head = " · ".join(x for x in (d["book"], d["title"]) if x)
             self.out.insert("end", f"{head}\n", "h")
-            self.out.insert("end", d["text"] + "\n\n")
+            self.out.insert("end", d["text"] + (f"\n→ Enthält bereits: {d['enthaelt']}" if d.get("enthaelt") else "") + "\n\n")
         self.out.yview_moveto(0)
         self.status.configure(text=f"Erkannt + gesucht in {dt:.2f}s", fg="#8a8")
 
@@ -882,7 +896,7 @@ class Overlay:
         for sc, d in hits:
             head = " · ".join(x for x in (d["book"], d["title"]) if x)
             self.out.insert("end", f"{head}\n", "h")
-            self.out.insert("end", d["text"] + "\n\n")
+            self.out.insert("end", d["text"] + (f"\n→ Enthält bereits: {d['enthaelt']}" if d.get("enthaelt") else "") + "\n\n")
         self.out.yview_moveto(0)
         self.status.configure(text="🎙 Höre Frage…", fg="#ffd479")
 
